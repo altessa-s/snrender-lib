@@ -95,6 +95,24 @@ static int images(void) {
   CHECK(snr_image_frame(&image, &o, &framed) == SNR_ERR_CANCELLED);
   free(bytes);
 
+  /* JPEG permits fill bytes before a marker, including the first scan. */
+  size_t fill = 3 * 65536;
+  const uint8_t scan[] = {218, 0, 8, 1, 1, 0, 0, 63, 0, 0, 255, 217};
+  size = 2 + fill + sizeof scan;
+  bytes = malloc(size);
+  CHECK(bytes);
+  bytes[0] = 255;
+  bytes[1] = 216;
+  memset(bytes + 2, 255, fill);
+  memcpy(bytes + 2 + fill, scan, sizeof scan);
+  image = (sn_bitmap){.encoding = SN_ENCODING_JPEG, .bytes = {bytes, size}};
+  calls = 0;
+  CHECK(snr_image_frame(&image, &o, &framed) == SNR_ERR_CANCELLED);
+  snr_plan plan;
+  calls = 0;
+  CHECK(snr_image_plan(&book, 0, &o, &plan, nullptr) == SNR_ERR_CANCELLED);
+  free(bytes);
+
   /* Incompressible pixels make batching observable across multiple flushes. */
   uint8_t pixels[256 * 256 * 4];
   uint32_t random = 1;

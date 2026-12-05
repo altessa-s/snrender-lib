@@ -546,11 +546,14 @@ if(SNRENDER_BUILD_TESTS)
         endforeach()
     endif()
     if(Python3_Interpreter_FOUND AND SNRENDER_BUILD_TOOLS)
+        add_executable(test_cli_short_read EXCLUDE_FROM_ALL tests/test_cli_short_read.c)
+        snr_target(test_cli_short_read)
+        target_link_libraries(test_cli_short_read PRIVATE SNRender::snrender)
         add_test(NAME cli_atomic COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_cli_atomic.py
             $<TARGET_FILE:snrender_tool> $<TARGET_FILE:fuzz_seeds>
-            ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-        list(APPEND SNR_TEST_TARGETS snrender_tool)
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests $<TARGET_FILE:test_cli_short_read>)
+        list(APPEND SNR_TEST_TARGETS snrender_tool test_cli_short_read)
     endif()
     add_custom_target(check COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure DEPENDS ${SNR_TEST_TARGETS})
 

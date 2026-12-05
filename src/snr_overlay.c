@@ -22,12 +22,17 @@ snr_status snr_mark_page_has_annotations(const sn_notebook* n, size_t page,
       (n->page_count && !n->pages) || (n->highlight_count && !n->highlights))
     return snr_fail(e, SNR_ERR_INVALID_ARGUMENT, page,
                     "invalid mark or document page");
-  bool found = false;
   for (size_t i = 0; i < n->page_count; i++)
-    found |= n->pages[i].number == (int64_t)page + 1;
+    if (n->pages[i].number == (int64_t)page + 1) {
+      *out = true;
+      return SNR_OK;
+    }
   for (size_t i = 0; i < n->highlight_count; i++)
-    found |= n->highlights[i].page_number == (int64_t)page + 1;
-  *out = found;
+    if (n->highlights[i].page_number == (int64_t)page + 1) {
+      *out = true;
+      return SNR_OK;
+    }
+  *out = false;
   return SNR_OK;
 }
 typedef struct {
@@ -60,12 +65,19 @@ static sheet_fit fit_sheet(sn_size sheet, const spe_pdf_page_geometry* page) {
  * pixels per sheet pixel; rendering it denser would charge the pixel limit
  * for detail the nearest sampling then discards. The preview density is never
  * raised above render.scale, so no request that fits today stops fitting. */
-static double sheet_density(const snr_options* o, sn_size sheet,
-                            const spe_pdf_page_geometry* page, bool preview) {
-  if (!preview) return o->scale;
-  double fit = fit_sheet(sheet, page).scale;
-  if (!isfinite(fit) || fit <= 1) return o->scale;
-  return fmax(o->limits.minimum_scale, o->scale / fit);
+static snr_options ink_options(snr_options o, sn_size sheet,
+                               const spe_pdf_page_geometry* page,
+                               bool preview) {
+  o.include_background = false;
+  o.has_background = true;
+  o.background = (snr_color){0, 0, 0, 0};
+  o.limits.maximum_output_bytes = SIZE_MAX;
+  if (preview) {
+    double fit = fit_sheet(sheet, page).scale;
+    if (isfinite(fit) && fit > 1)
+      o.scale = fmax(o.limits.minimum_scale, o.scale / fit);
+  }
+  return o;
 }
 /* A one-based document page, or zero for the whole mark; a negative residual
  * is not reported. */
@@ -199,11 +211,9 @@ static snr_status prepare(const sn_notebook* n, const uint8_t* pdf, size_t size,
       continue;
     }
     snr_plan ink;
-    snr_options ink_options = *o;
-    ink_options.limits.maximum_output_bytes = SIZE_MAX;
-    ink_options.scale = sheet_density(
-        o, page->size, &p->pages[(size_t)page->number - 1], preview);
-    s = snr_image_plan(n, i, &ink_options, &ink, e);
+    snr_options options = ink_options(
+        *o, page->size, &p->pages[(size_t)page->number - 1], preview);
+    s = snr_image_plan(n, i, &options, &ink, e);
     if (s && e) e->index = (size_t)page->number - 1;
     if (!s && ink.work > p->remaining - work)
       s = snr_fail(e, SNR_ERR_LIMIT, (size_t)page->number - 1,
@@ -370,12 +380,7 @@ static snr_status ink_bitmap(const sn_notebook* n, size_t page,
     return snr_fail(e, SNR_ERR_INVALID_ARGUMENT, page,
                     "invalid mark sheet dimensions");
   snr_bitmap src = {0}, dst = {0};
-  snr_options o = p->options.render;
-  o.limits.maximum_output_bytes = SIZE_MAX;
-  o.has_background = true;
-  o.background = (snr_color){0, 0, 0, 0};
-  o.include_background = false;
-  o.scale = sheet_density(&p->options.render, sz, &p->pages[page], preview);
+  snr_options o = ink_options(p->options.render, sz, &p->pages[page], preview);
   snr_status s = pg ? snr_page_bitmap(n, index, &o, &src, e) : SNR_OK;
   if (s) {
     if (e) e->index = page;
@@ -487,8 +492,13 @@ static snr_status preview(const sn_notebook* n, const uint8_t* pdf, size_t size,
     s = snr_fail(e, SNR_ERR_OUT_OF_MEMORY, page,
                  "source bitmap allocation failed");
   if (!s) s = snr_source_bitmap(pdf, size, page, p.count, &p.limits, &b, e);
-  if (!s) s = ink_bitmap(n, page, &p, true, width, height, &ink, e);
-  if (!s)
+  if (!s && snr_cancelled(&p.options.render))
+    s = snr_fail(e, SNR_ERR_CANCELLED, page, "PDF overlay cancelled");
+  bool annotated = false;
+  if (!s) s = snr_mark_page_has_annotations(n, page, &annotated, e);
+  if (!s && annotated)
+    s = ink_bitmap(n, page, &p, true, width, height, &ink, e);
+  if (!s && annotated)
     for (size_t y = 0; y < height; y++) {
       if (snr_cancelled(&p.options.render)) {
         s = snr_fail(e, SNR_ERR_CANCELLED, page, "PDF overlay cancelled");
@@ -502,11 +512,8 @@ static snr_status preview(const sn_notebook* n, const uint8_t* pdf, size_t size,
                         (255u - ink.pixels[i * 4 + 3]) / 255u);
         }
     }
-  if (!s && p.options.result) {
-    bool annotated = false;
-    s = snr_mark_page_has_annotations(n, page, &annotated, e);
+  if (!s && p.options.result)
     p.options.result->annotated_pages_drawn = annotated ? 1 : 0;
-  }
   snr_bitmap_free(&ink);
   free(p.pages);
   if (s)

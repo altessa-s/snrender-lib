@@ -26,8 +26,8 @@ static void prepared(GdkPixbufLoader* loader, int width, int height,
 snr_status snr_decode(const sn_bitmap* encoded, size_t limit,
                       const snr_options* options, snr_bitmap* out) {
   size_t expected_width, expected_height;
-  snr_status checked =
-      snr_image_size(encoded, limit, &expected_width, &expected_height);
+  snr_status checked = snr_image_size(encoded, limit, options, &expected_width,
+                                      &expected_height);
   if (checked) return checked;
   sn_bitmap framed = *encoded;
   checked = snr_image_frame(encoded, options, &framed.bytes.size);
@@ -439,6 +439,25 @@ static void outlines(cairo_surface_t* pdf, const sn_notebook* n, size_t first,
     }
   }
 }
+static snr_status recognition_font(cairo_font_face_t** out) {
+  text_font* mapping = calloc(1, sizeof *mapping);
+  if (!mapping) return SNR_ERR_OUT_OF_MEMORY;
+  snr_status s = font_create(mapping);
+  if (!s) {
+    cairo_font_face_t* face = cairo_ft_font_face_create_for_ft_face(
+        mapping->face, FT_LOAD_NO_HINTING);
+    if (!cairo_font_face_status(face) &&
+        !cairo_font_face_set_user_data(face, &font_key, mapping, font_free)) {
+      *out = face;
+      return SNR_OK;
+    }
+    cairo_font_face_destroy(face);
+    s = SNR_ERR_OUT_OF_MEMORY;
+  }
+  font_free(mapping);
+  return s;
+}
+
 snr_status snr_backend_pdf(const sn_notebook* n, size_t first, size_t count,
                            const snr_options* o, snr_writer* w, snr_error* e) {
   snr_writer* sink = w;
@@ -448,19 +467,9 @@ snr_status snr_backend_pdf(const sn_notebook* n, size_t first, size_t count,
    * allocation failure, so the version is left at the default. */
   cairo_surface_t* pdf = cairo_pdf_surface_create_for_stream(put, sink, 1, 1);
   cairo_t* ctx = cairo_create(pdf);
-  text_font* mapping = calloc(1, sizeof *mapping);
-  snr_status s = mapping ? font_create(mapping) : SNR_ERR_OUT_OF_MEMORY;
-  cairo_font_face_t* face = s ? nullptr
-                              : cairo_ft_font_face_create_for_ft_face(
-                                    mapping->face, FT_LOAD_NO_HINTING);
-  if (face && cairo_font_face_status(face)) s = SNR_ERR_OUT_OF_MEMORY;
-  bool attached = false;
-  if (!s) {
-    if (cairo_font_face_set_user_data(face, &font_key, mapping, font_free))
-      s = SNR_ERR_OUT_OF_MEMORY;
-    else
-      attached = true;
-  }
+  cairo_font_face_t* face = nullptr;
+  text_font* mapping = nullptr;
+  snr_status s = SNR_OK;
   cairo_pdf_surface_set_metadata(pdf, CAIRO_PDF_METADATA_TITLE,
                                  o->title ? o->title : "Supernote notebook");
   cairo_pdf_surface_set_metadata(pdf, CAIRO_PDF_METADATA_CREATOR, "snrender");
@@ -517,9 +526,17 @@ snr_status snr_backend_pdf(const sn_notebook* n, size_t first, size_t count,
     snr_text_work work = {p.work + n->title_count + n->link_count,
                           o->limits.maximum_work, &w->document_work,
                           o->limits.maximum_document_work};
-    if (o->recognition)
+    if (o->recognition && p.page->recognition &&
+        p.page->recognition->element_count) {
+      /* Build the shared recognition face only when a page needs it. */
+      if (!face) {
+        s = recognition_font(&face);
+        if (s) break;
+        mapping = cairo_font_face_get_user_data(face, &font_key);
+      }
       s = recognition(ctx, face, mapping, p.page, width, height, &work);
-    if (s) break;
+      if (s) break;
+    }
     s = links(ctx, n, &p, first, count);
     if (s) break;
     cairo_show_page(ctx);
@@ -551,7 +568,6 @@ snr_status snr_backend_pdf(const sn_notebook* n, size_t first, size_t count,
             ? SNR_ERR_OUT_OF_MEMORY
             : SNR_ERR_BACKEND;
   cairo_surface_destroy(pdf);
-  if (!attached && mapping) font_free(mapping);
 
   if (!s && snr_cancelled(o)) s = SNR_ERR_CANCELLED;
 

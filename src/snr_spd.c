@@ -40,10 +40,10 @@ static sn_bitmap tile_image(const spd_tile* t) {
   return (sn_bitmap){.encoding = SN_ENCODING_PNG,
                      .bytes = {.data = t->png.data, .size = t->png.size}};
 }
-static snr_status tile_size(const spd_tile* t) {
+static snr_status tile_size(const spd_tile* t, const snr_options* options) {
   sn_bitmap image = tile_image(t);
   size_t w, h;
-  snr_status s = snr_image_size(&image, 128 * 128, &w, &h);
+  snr_status s = snr_image_size(&image, 128 * 128, options, &w, &h);
   if (s) return s;
   if (w > 128 || h > 128) return SNR_ERR_LIMIT;
   return w == 128 && h == 128 ? SNR_OK : SNR_ERR_BACKEND;
@@ -227,7 +227,7 @@ static snr_status make_plan(const spd_drawing* d, const snr_spd_options* input,
       }
       if (charge(p, t->png.size))
         return snr_fail(e, SNR_ERR_LIMIT, j, "drawing encoded work limit");
-      s = tile_size(t);
+      s = tile_size(t, &p->options.render);
       if (s && o->render.strict_images)
         return snr_fail(e, s, j, "drawing tile dimensions rejected");
       if (s) continue;
@@ -377,7 +377,7 @@ static snr_status compose(const spd_drawing* d, spd_plan* p, snr_bitmap* out,
         break;
       }
       const spd_tile* t = l->tiles + j;
-      s = tile_size(t);
+      s = tile_size(t, &p->options.render);
       /* Dimension failures are image errors in skip mode, including oversized
        * headers. Never suppress resource failures from validation/decoding. */
       if (s && !p->options.render.strict_images) {
@@ -431,7 +431,15 @@ static snr_status compose(const spd_drawing* d, spd_plan* p, snr_bitmap* out,
   }
   if (!s) {
     index = 0; /* Resampling failures describe the whole page. */
-    s = resize(&b, p, out);
+    if (b.width != p->width || b.height != p->height)
+      s = resize(&b, p, out);
+    else if (snr_cancelled(&p->options.render))
+      s = SNR_ERR_CANCELLED;
+    else {
+      /* At native size the composed pixels already are the caller's result. */
+      *out = b;
+      return SNR_OK;
+    }
   }
   snr_bitmap_free(&b);
   return s ? snr_fail(e, s, index, "drawing composition failed") : SNR_OK;

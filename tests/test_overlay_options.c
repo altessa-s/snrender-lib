@@ -76,6 +76,16 @@ int main(void) {
                               &o, &b, &e) == SNR_OK);
   snr_buffer_free(&b);
   o.render.limits.maximum_output_bytes = 536870912;
+  /* An unmarked source page has no sheet geometry to fit. */
+  sn_notebook empty = {.kind = SN_KIND_MARK};
+  CHECK(snr_mark_page_bitmap(&empty, source_pdf, sizeof source_pdf, 0, &o,
+                             &bitmap, &e) == SNR_OK);
+  CHECK(bitmap.width == 120 && bitmap.height == 160);
+  CHECK(!result.annotated_pages_drawn);
+  for (size_t i = 0; i < bitmap.stride * bitmap.height; i++)
+    CHECK(bitmap.pixels[i] == 255);
+  snr_bitmap_free(&bitmap);
+
   /* An annotated export reports the output limit by its own name at every
    * limit below its size, and succeeds at exactly that size. The sheet has
    * the page's size, so the pair agrees at scale one. */
@@ -160,6 +170,24 @@ int main(void) {
   snr_log_silence();
   CHECK(!all_warnings);
   o.strict = false;
+  /* The source PDF replaces the stored background even in strict image mode. */
+  sn_bitmap template = {.encoding = SN_ENCODING_PNG};
+  sn_layer layer = {
+      .bitmap = &template, .name = SN_LAYER_BACKGROUND, .is_visible = true};
+  ink.layers = &layer;
+  ink.layer_count = 1;
+  o.render.strict_images = true;
+  CHECK(snr_mark_document_pdf(&handwriting, source_pdf, sizeof source_pdf, 0,
+                              SIZE_MAX, &o, &b, &e) == SNR_OK);
+  snr_buffer_free(&b);
+  CHECK(snr_mark_page_bitmap(&handwriting, source_pdf, sizeof source_pdf, 0, &o,
+                             &bitmap, &e) == SNR_OK);
+  snr_bitmap_free(&bitmap);
+  layer.name = SN_LAYER_MAIN;
+  CHECK(snr_mark_page_bitmap(&handwriting, source_pdf, sizeof source_pdf, 0, &o,
+                             &bitmap, &e) == SNR_ERR_BACKEND);
+  o.render.strict_images = false;
+
   /* A sheet four times denser than its page is previewed at page density, so
    * a pixel limit below the sheet's own size still admits the preview; the
    * export keeps sheet density and stays bound by it. */

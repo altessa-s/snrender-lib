@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 
-cli, seeds, root = sys.argv[1:]
+cli, seeds, root, short_read_cli = sys.argv[1:]
 root = pathlib.Path(root)
 with tempfile.TemporaryDirectory() as directory:
     directory = pathlib.Path(directory)
@@ -26,6 +26,20 @@ with tempfile.TemporaryDirectory() as directory:
                              '--maximum-work', '0'], capture_output=True)
     assert result.returncode != 0
     assert destination.read_bytes() == original
+    result = subprocess.run([short_read_cli, str(note), str(destination), '1', '0.0625'],
+                            capture_output=True)
+    assert result.returncode == 1 and b'short read' in result.stderr, result
+    assert destination.read_bytes() == original
+
+    for arguments in (['--maximum-work', ' -1'],
+                      ['--maximum-document-work', '\t-1'],
+                      ['18446744073709551616', '--source-pdf', str(directory / 'absent.pdf')],
+                      ['1', '']):
+        result = subprocess.run([cli, str(note), str(destination), *arguments],
+                                capture_output=True)
+        assert result.returncode == 2, (arguments, result.returncode, result.stderr)
+        assert destination.read_bytes() == original
+
     readonly = directory / 'readonly.png'
     readonly.write_bytes(original)
     readonly.chmod(0o444)

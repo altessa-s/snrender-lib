@@ -29,8 +29,8 @@ static CGImageRef image(const snr_bitmap* b) {
 snr_status snr_decode(const sn_bitmap* encoded, size_t limit,
                       const snr_options* options, snr_bitmap* out) {
   size_t expected_width, expected_height;
-  snr_status checked =
-      snr_image_size(encoded, limit, &expected_width, &expected_height);
+  snr_status checked = snr_image_size(encoded, limit, options, &expected_width,
+                                      &expected_height);
   if (checked) return checked;
   sn_bitmap framed = *encoded;
   checked = snr_image_frame(encoded, options, &framed.bytes.size);
