@@ -86,8 +86,10 @@ snr_status snr_plan_make(const sn_notebook* n, size_t index,
         return snr_fail(e, SNR_ERR_LIMIT, index, "encoded image work limit");
       p.work += encoded;
       size_t iw = 0, ih = 0;
-      snr_status checked =
-          snr_image_size(layer->bitmap, l->maximum_decoded_pixels, &iw, &ih);
+      snr_status checked = snr_image_size(
+          layer->bitmap, l->maximum_decoded_pixels, &p.options, &iw, &ih);
+      if (checked == SNR_ERR_CANCELLED)
+        return snr_fail(e, checked, index, "render cancelled");
       if (checked == SNR_ERR_LIMIT || (checked && p.options.strict_images))
         return snr_fail(e, checked, index, "encoded image dimensions rejected");
       charge = iw * ih;

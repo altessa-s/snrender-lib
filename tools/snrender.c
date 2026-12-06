@@ -5,6 +5,7 @@
 #if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
 #endif
+#include <ctype.h>
 #include <errno.h>
 #include <snrender/snrender.h>
 #include <stdio.h>
@@ -89,6 +90,56 @@ static void log_message(snr_log_level level, const char* message,
 static snr_status write_file(void* context, const uint8_t* bytes, size_t size) {
   return fwrite(bytes, 1, size, context) == size ? SNR_OK : SNR_ERR_BACKEND;
 }
+
+static bool read_input(const char* path, const char* kind, size_t limit,
+                       snr_buffer* out) {
+  FILE* file = fopen(path, "rb");
+  if (!file) {
+    perror(path);
+    return false;
+  }
+
+  snr_buffer bytes = {0};
+  const char* problem = nullptr;
+  long length = fseek(file, 0, SEEK_END) ? -1 : ftell(file);
+  if (length < 0 || fseek(file, 0, SEEK_SET))
+    problem = "is unreadable";
+  else if (!length)
+    problem = "is empty";
+  else if ((uintmax_t)length > limit)
+    problem = "exceeds the source byte limit";
+  else {
+    bytes.size = (size_t)length;
+    bytes.bytes = malloc(bytes.size);
+    if (!bytes.bytes)
+      problem = "allocation failed";
+    else if (fread(bytes.bytes, 1, bytes.size, file) != bytes.size)
+      problem = ferror(file) ? "read failed" : "short read";
+  }
+
+  if (fclose(file) && !problem) problem = "close failed";
+  if (problem) {
+    fprintf(stderr, "%s: %s %s\n", path, kind, problem);
+    free(bytes.bytes);
+    return false;
+  }
+  *out = bytes;
+  return true;
+}
+
+static bool unsigned_argument(const char* text, uint64_t maximum,
+                              uint64_t* result) {
+  while (isspace((unsigned char)*text)) text++;
+  /* strtoull accepts a minus sign and converts the magnitude to unsigned. */
+  if (*text == '-') return false;
+  char* end;
+  errno = 0;
+  unsigned long long value = strtoull(text, &end, 10);
+  if (errno || end == text || *end || value > maximum) return false;
+  *result = (uint64_t)value;
+  return true;
+}
+
 int main(int argc, char** argv) {
   if (argc < 3) {
     fprintf(stderr,
@@ -101,32 +152,12 @@ int main(int argc, char** argv) {
             "[--maximum-source-bytes N]\n");
     return 2;
   }
-  FILE* f = fopen(argv[1], "rb");
-  if (!f) {
-    perror(argv[1]);
-    return 1;
-  }
-  if (fseek(f, 0, SEEK_END)) {
-    fclose(f);
-    return 1;
-  }
-  long length = ftell(f);
-  rewind(f);
-  if (length <= 0 || (unsigned long)length > 536870912) {
-    fclose(f);
-    return 1;
-  }
-  uint8_t* bytes = malloc((size_t)length);
-  if (!bytes) {
-    fclose(f);
-    return 1;
-  }
-  size_t got = fread(bytes, 1, (size_t)length, f);
-  fclose(f);
+  snr_buffer notebook = {0};
+  if (!read_input(argv[1], "notebook", 536870912, &notebook)) return 1;
   sn_notebook* n = nullptr;
   sn_error err;
-  sn_status parsed = sn_parse_notebook(bytes, got, &n, &err);
-  free(bytes);
+  sn_status parsed = sn_parse_notebook(notebook.bytes, notebook.size, &n, &err);
+  free(notebook.bytes);
   if (parsed) {
     fprintf(stderr, "%s\n", err.message);
     return 1;
@@ -143,16 +174,17 @@ int main(int argc, char** argv) {
   const char* overlay_option = nullptr;
   if (next < argc && strncmp(argv[next], "--", 2)) {
     single_page = true;
-    unsigned long long value = strtoull(argv[next++], &end, 10);
-    if (!value || *end || value > SIZE_MAX) {
+    uint64_t value;
+    if (!unsigned_argument(argv[next++], SIZE_MAX, &value) || !value) {
       sn_notebook_free(n);
       return 2;
     }
     page = (size_t)value - 1;
   }
   if (next < argc && strncmp(argv[next], "--", 2)) {
-    o.scale = strtod(argv[next++], &end);
-    if (*end) {
+    const char* scale = argv[next++];
+    o.scale = strtod(scale, &end);
+    if (end == scale || *end) {
       sn_notebook_free(n);
       return 2;
     }
@@ -203,26 +235,19 @@ int main(int argc, char** argv) {
       limit = &o.limits.maximum_output_bytes;
     else if (!strcmp(key, "--maximum-source-bytes"))
       limit = &overlay.limits.maximum_source_bytes;
-    if (!strcmp(key, "--maximum-document-work")) {
-      errno = 0;
-      unsigned long long v = strtoull(value, &end, 10);
-      if (errno || value == end || *end || *value == '-') {
+    if (limit || !strcmp(key, "--maximum-document-work")) {
+      uint64_t value_limit;
+      if (!unsigned_argument(value, limit ? SIZE_MAX : UINT64_MAX,
+                             &value_limit)) {
         sn_notebook_free(n);
         return 2;
       }
-      o.limits.maximum_document_work = v;
-      continue;
-    }
-    errno = 0;
-    if (limit) {
-      unsigned long long parsed_limit = strtoull(value, &end, 10);
-      if (errno || value == end || *end || *value == '-' ||
-          parsed_limit > SIZE_MAX) {
-        sn_notebook_free(n);
-        return 2;
-      }
-      *limit = (size_t)parsed_limit;
+      if (limit)
+        *limit = (size_t)value_limit;
+      else
+        o.limits.maximum_document_work = value_limit;
     } else {
+      errno = 0;
       double parsed_limit = strtod(value, &end);
       if (errno || value == end || *end) {
         sn_notebook_free(n);
@@ -268,40 +293,14 @@ int main(int argc, char** argv) {
       sn_notebook_free(n);
       return 1;
     }
-    FILE* input = fopen(source_path, "rb");
-    if (!input) {
-      perror(source_path);
-      sn_notebook_free(n);
-      return 1;
-    }
-    long source_size = -1;
-    if (!fseek(input, 0, SEEK_END)) source_size = ftell(input);
-    const char* problem =
-        source_size < 0 || fseek(input, 0, SEEK_SET) ? "is unreadable"
-        : !source_size                               ? "is empty"
-        : (unsigned long)source_size > overlay.limits.maximum_source_bytes
-            ? "exceeds the source byte limit"
-            : nullptr;
-    if (problem) {
-      fprintf(stderr, "%s: source PDF %s\n", source_path, problem);
-      fclose(input);
-      sn_notebook_free(n);
-      return 1;
-    }
-    source.bytes = malloc((size_t)source_size);
-    if (source.bytes)
-      source.size = fread(source.bytes, 1, (size_t)source_size, input);
-    fclose(input);
-    if (source.size != (size_t)source_size) {
-      fprintf(stderr, "%s: source PDF read or allocation failed\n",
-              source_path);
-      snr_buffer_free(&source);
+    if (!read_input(source_path, "source PDF",
+                    overlay.limits.maximum_source_bytes, &source)) {
       sn_notebook_free(n);
       return 1;
     }
   }
   char* temporary = nullptr;
-  f = temporary_output(argv[2], &temporary);
+  FILE* f = temporary_output(argv[2], &temporary);
   if (!f) {
     perror(argv[2]);
     snr_buffer_free(&source);

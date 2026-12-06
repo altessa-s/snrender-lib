@@ -9,10 +9,25 @@ static uint32_t big32(const uint8_t* p) {
   return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
          ((uint32_t)p[2] << 8) | p[3];
 }
+/* After the marker prefix, JPEG permits an arbitrary run of fill bytes. */
+static snr_status jpeg_marker(const uint8_t* bytes, size_t size, size_t* offset,
+                              const snr_options* options, unsigned* marker) {
+  size_t i = *offset;
+  while (i < size && bytes[i] == 255) {
+    if (i % 65536 == 0 && snr_cancelled(options)) return SNR_ERR_CANCELLED;
+    i++;
+  }
+  if (i == size) return SNR_ERR_BACKEND;
+  *marker = bytes[i];
+  *offset = i + 1;
+  return SNR_OK;
+}
+
 /* Dimension preflight happens before handing compressed bytes to a platform
  * decoder. A decoder's resize callback may otherwise allocate the original
  * image before producing its smaller result. */
-snr_status snr_image_size(const sn_bitmap* image, size_t limit, size_t* width,
+snr_status snr_image_size(const sn_bitmap* image, size_t limit,
+                          const snr_options* options, size_t* width,
                           size_t* height) {
   const uint8_t* b = image->bytes.data;
   size_t n = image->bytes.size;
@@ -29,10 +44,11 @@ snr_status snr_image_size(const sn_bitmap* image, size_t limit, size_t* width,
     if (n < 4 || b[0] != 255 || b[1] != 216) return SNR_ERR_BACKEND;
     size_t i = 2;
     while (i < n) {
+      if (snr_cancelled(options)) return SNR_ERR_CANCELLED;
       if (b[i++] != 255) return SNR_ERR_BACKEND;
-      while (i < n && b[i] == 255) i++;
-      if (i == n) return SNR_ERR_BACKEND;
-      unsigned marker = b[i++];
+      unsigned marker;
+      snr_status s = jpeg_marker(b, n, &i, options, &marker);
+      if (s) return s;
       if (marker == 217 || marker == 218) break;
       if (marker == 1) return SNR_ERR_BACKEND;
       if (marker >= 208 && marker <= 215) continue;
@@ -106,9 +122,9 @@ snr_status snr_image_frame(const sn_bitmap* image, const snr_options* options,
         }
       }
       if (i == n || b[i++] != 255) return SNR_ERR_BACKEND;
-      while (i < n && b[i] == 255) i++;
-      if (i == n) return SNR_ERR_BACKEND;
-      unsigned marker = b[i++];
+      unsigned marker;
+      snr_status s = jpeg_marker(b, n, &i, options, &marker);
+      if (s) return s;
       if (entropy && (marker == 0 || (marker >= 208 && marker <= 215)))
         continue;
       if (marker == 217) {
