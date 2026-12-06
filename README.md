@@ -217,8 +217,8 @@ and `fuzz_pdf_replay_*` tests replay every fixture and seed through the targets
 without libFuzzer. `SNRENDER_REQUIRE_PDF_TESTS=ON` makes a missing pypdf or Poppler
 tool a configuration error instead of a skipped test. CI covers macOS,
 Linux and Windows, shared/static builds, sanitizers, exports and consumers.
-CI action tags follow rmrender-lib's workflow convention. Release compilation
-uses GCC 15, matching that project's C23 release container.
+CI action tags follow rmrender-lib's workflow convention. A GCC 15 build and test job
+gates each release, matching that project's C23 release container.
 
 ## Bindings
 
@@ -383,7 +383,7 @@ source page and adds the mark ink. Supply a one-based page argument for one
 source page, or choose PNG output for a preview. Source PDF bytes are borrowed
 by the library; the tool reads a local file and performs no network access.
 
-The eight overlay functions use `snr_overlay_options`
+The five overlay rendering functions take `snr_overlay_options`
 with `SNR_OVERLAY_ABI`. `snr_mark_document_pdf` and its `_to_output` counterpart
 accept a zero-based source page range (`SIZE_MAX` selects the remainder).
 `snr_mark_page_bitmap`, `snr_mark_page_png`, and `snr_mark_page_png_to_output`
