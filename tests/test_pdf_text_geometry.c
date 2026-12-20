@@ -13,6 +13,7 @@ static void centre(int rotation, double dx, double dy, bool included) {
   double x, y;
   double w = rotation == 90 || rotation == 270 ? 60 : 80;
   double h = rotation == 90 || rotation == 270 ? 80 : 60;
+
   switch (rotation) {
     case 90:
       x = dy;
@@ -31,6 +32,7 @@ static void centre(int rotation, double dx, double dy, bool included) {
       y = h - dy;
       break;
   }
+
   x -= 40;
   y -= 30;
   snr_pdf_text_state s = {
@@ -39,12 +41,16 @@ static void centre(int rotation, double dx, double dy, bool included) {
       .rect_count = 1,
       .remaining = 10,
       .writer = {.limit = 10}};
+
   if (snr_pdf_text_character(&s, 'A', x - 1, y - 1, x + 1, y + 1) ||
       s.writer.buffer.size != (size_t)included ||
       (included && s.writer.buffer.bytes[0] != 'A'))
     abort();
+
   snr_buffer_free(&s.writer.buffer);
 }
+/* Runs every rotation with glyph centres on and just outside each edge of
+ * the page. */
 int main(void) {
   for (int r = 0; r < 360; r += 90) {
     centre(r, 0, 30, true);
@@ -54,5 +60,6 @@ int main(void) {
     centre(r, -1, 30, false);
     centre(r, 40, -1, false);
   }
+
   return 0;
 }

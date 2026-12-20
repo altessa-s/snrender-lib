@@ -8,8 +8,11 @@
 #include <string.h>
 #include <time.h>
 
+/* Builds a PDF for the mode given (bounds, unique or reuse) and checks it
+ * stays within size bounds. */
 int main(int argc, char** argv) {
   if (argc < 3) return 2;
+
   const char* mode = argv[1];
   size_t n = argc > 3 ? (size_t)atol(argv[3]) : 1;
   snr_options o = snr_options_default();
@@ -18,6 +21,7 @@ int main(int argc, char** argv) {
   snr_error e = {0};
   snr_status s;
   clock_t t = clock();
+
   if (!strcmp(mode, "bounds")) {
     static char w[16][128];
     sn_word words[16];
@@ -42,7 +46,9 @@ int main(int argc, char** argv) {
     memcpy(w[k] + 31, "\xCC\x81\xCC\x82", 4);
     words[k] = (sn_word){{w[k], 35}, {5, 25, 60, 4, false}};
     k++;
+
     for (size_t i = 0; i < 12; i++) memcpy(w[k] + i * 4, "\xD8\xA8\xD9\x8E", 4);
+
     words[k] = (sn_word){{w[k], 48}, {5, 30, 60, 4, false}};
     k++;
     memcpy(w[k], "x\xD8", 2); /* truncated after sanitizer -> omitted */
@@ -65,6 +71,7 @@ int main(int argc, char** argv) {
     sn_recognition* recs = calloc(n, sizeof *recs);
     sn_word* words = calloc(n * W, sizeof *words);
     char* text = malloc(n * W * 32 + 1);
+
     for (size_t p = 0; p < n; p++) {
       for (size_t i = 0; i < W; i++) {
         char* c = text + (p * W + i) * 32;
@@ -74,12 +81,14 @@ int main(int argc, char** argv) {
                       {1 + (double)(i % 20) * 5, 1 + (double)(i / 20) * 1.5, 4,
                        0.5 + (double)(p * W + i) / (double)(n * W), false}};
       }
+
       els[p] = (sn_element){.words = words + p * W, .word_count = W};
       recs[p] = (sn_recognition){.elements = els + p, .element_count = 1};
       pages[p] = (sn_page){.number = (int64_t)p + 1,
                            .size = {1404, 1872},
                            .recognition = recs + p};
     }
+
     sn_notebook nb = {.pages = pages, .page_count = n};
     s = snr_document_pdf(&nb, 0, SIZE_MAX, &o, &pdf, &e);
     free(text);
@@ -87,7 +96,9 @@ int main(int argc, char** argv) {
     free(recs);
     free(els);
     free(pages);
+
     if (!s && pdf.size > n * 40000 + 20000) return 1;
+
   } else if (!strcmp(mode, "reuse")) {
     /* Identical rasters on pages 1-2 with different recognition and links;
      * page 3 differs only by explicit background through a mark-kind? Not
@@ -112,16 +123,20 @@ int main(int argc, char** argv) {
                       .link_count = 1};
     s = snr_document_pdf(&nb, 0, SIZE_MAX, &o, &pdf, &e);
   } else
+
     return 2;
   printf("%s n=%zu: %s %s size=%zu cpu=%.2fs\n", mode, n, snr_status_string(s),
          s ? e.message : "", pdf.size, (double)(clock() - t) / CLOCKS_PER_SEC);
+
   if (!s) {
     FILE* f = fopen(argv[2], "wb");
+
     if (f) {
       fwrite(pdf.bytes, 1, pdf.size, f);
       fclose(f);
     }
   }
+
   snr_buffer_free(&pdf);
   return s ? 1 : 0;
 }

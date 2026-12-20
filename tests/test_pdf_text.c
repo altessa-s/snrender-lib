@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+/* Abort with file, line and expression when a condition fails. */
 #define CHECK(x)                                              \
   do {                                                        \
     if (!(x)) {                                               \
@@ -13,6 +14,9 @@
       abort();                                                \
     }                                                         \
   } while (0)
+
+/* Maps a rectangle in unrotated page space to the displayed page for the
+ * given rotation. */
 static sn_rect displayed(sn_rect r, int rotation) {
   switch (rotation) {
     case 90:
@@ -27,22 +31,28 @@ static sn_rect displayed(sn_rect r, int rotation) {
   }
 }
 #ifdef SNR_TEXT_SUPPORTED
+/* Extracts text from the rectangles and aborts unless it equals the expected
+ * string, with a terminating NUL and an untouched error index. */
 static void expect(const uint8_t* pdf, size_t size, const sn_rect* rects,
                    size_t count, const snr_pdf_text_options* o, size_t page,
                    const char* expected) {
   snr_buffer b = {0};
   snr_error e = {.code = SNR_ERR_BACKEND, .index = 444};
   snr_status s = snr_pdf_page_text(pdf, size, page, rects, count, o, &b, &e);
+
   if (s || b.size != strlen(expected) || memcmp(b.bytes, expected, b.size)) {
     fprintf(stderr, "text status %u: %s; expected [%s], got [%.*s]\n", s,
             e.message, expected, (int)b.size,
             b.bytes ? (const char*)b.bytes : "");
     abort();
   }
+
   CHECK(b.bytes && !b.bytes[b.size] && e.index == 444);
   snr_buffer_free(&b);
 }
 #endif
+/* Calls text extraction and checks it fails with the wanted status, fills
+ * the error and leaves the output untouched. */
 static void failure(const uint8_t* pdf, size_t size, size_t page,
                     const sn_rect* r, size_t count,
                     const snr_pdf_text_options* o, snr_status wanted) {
@@ -50,21 +60,30 @@ static void failure(const uint8_t* pdf, size_t size, size_t page,
   snr_buffer b = {&sentinel, 77};
   snr_error e = {0};
   snr_status s = snr_pdf_page_text(pdf, size, page, r, count, o, &b, &e);
+
   if (s != wanted)
     fprintf(stderr, "expected error %u got %u (%s)\n", wanted, s, e.message);
+
   CHECK(s == wanted && e.code == s && e.index == page && e.message[0]);
   CHECK(b.bytes == &sentinel && b.size == 77);
 }
 #ifdef SNR_TEXT_SUPPORTED
+/* Cancel callback that allows the number of polls in the context, then
+ * cancels. */
 static bool cancelled(void* context) {
   size_t* remaining = context;
+
   if (*remaining) {
     (*remaining)--;
     return false;
   }
+
   return true;
 }
 #endif
+/* Checks text extraction for one PDF: expected strings, rectangle unions,
+ * limits, cancellation and invalid arguments, or the unsupported status
+ * where text is not built. */
 int main(int argc, char** argv) {
   CHECK(argc == 3 || argc == 6);
   FILE* f = fopen(argv[1], "rb");
@@ -75,6 +94,7 @@ int main(int argc, char** argv) {
   uint8_t* pdf = malloc(size);
   CHECK(pdf && fread(pdf, 1, size, f) == size);
   fclose(f);
+
   if (argc == 6) {
     /* Independent generator supplies literal expected strings and rectangles.
      */
@@ -82,11 +102,13 @@ int main(int argc, char** argv) {
     size_t count = 0;
     FILE* rectangles = fopen(argv[4], "r");
     CHECK(rectangles);
+
     while (count < 8 && fscanf(rectangles, "%lf %lf %lf %lf", &rects[count].x,
                                &rects[count].y, &rects[count].width,
                                &rects[count].height) == 4) {
       rects[count++].is_null = false;
     }
+
     fclose(rectangles);
     /* The expected text arrives as a UTF-8 file: Windows passes command-line
      * arguments through the ANSI code page, which cannot carry every scalar. */
@@ -107,6 +129,7 @@ int main(int argc, char** argv) {
     free(pdf);
     return 0;
   }
+
   int rotation = atoi(argv[2]);
   sn_rect r = displayed((sn_rect){19, 16, 100, 18, false}, rotation);
   snr_pdf_text_options o = snr_pdf_text_options_default();

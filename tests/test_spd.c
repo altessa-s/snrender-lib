@@ -9,6 +9,7 @@
 #ifdef SNR_SPD
 #include <snspd/snspd.h>
 #endif
+/* Abort with file, line and expression when a condition fails. */
 #define CHECK(x)                                              \
   do {                                                        \
     if (!(x)) {                                               \
@@ -16,8 +17,11 @@
       abort();                                                \
     }                                                         \
   } while (0)
+
 #ifdef SNR_SPD
 #include "png_decode.h"
+/* Reads the named .spd file from the directory and opens it, aborting on
+ * failure. */
 static spd_drawing* open_drawing(const char* dir, const char* name) {
   char path[4096];
   snprintf(path, sizeof path, "%s/%s.spd", dir, name);
@@ -37,22 +41,28 @@ static spd_drawing* open_drawing(const char* dir, const char* name) {
   free(data);
   return d;
 }
+/* Checks a pixel has the gray value within 1 and the exact alpha. */
 static void pixel(const snr_bitmap* b, size_t x, size_t y, unsigned gray,
                   unsigned alpha) {
   CHECK(x < b->width && y < b->height);
   const uint8_t* p = b->pixels + y * b->stride + x * 4;
+
   for (size_t c = 0; c < 3; c++) CHECK(abs((int)p[c] - (int)gray) <= 1);
+
   CHECK(p[3] == alpha);
 }
+/* Cancel callback that cancels after the number of polls in the context. */
 static bool cancel(void* context) {
   size_t* n = context;
   return (*n)-- == 0;
 }
+/* Output callback that counts calls and refuses with a fixed status. */
 static snr_status refuse(void* context, const uint8_t* bytes, size_t size) {
   CHECK(bytes && size);
   (*(size_t*)context)++;
   return (snr_status)12345;
 }
+/* Writes the buffer to result.ext in the directory. */
 static void save(const char* dir, const char* ext, const snr_buffer* b) {
   char path[4096];
   snprintf(path, sizeof path, "%s/result.%s", dir, ext);
@@ -67,6 +77,8 @@ static snr_spd_options canvas_default(void) {
   o.page = SNR_SPD_CANVAS;
   return o;
 }
+/* Renders the drawings in the directory and checks tiles, pixels, options,
+ * limits and outputs. */
 static void tests(const char* dir) {
   spd_drawing* d = open_drawing(dir, "valid");
   /* Explicit expectations also prevent fixture/parser changes from masking a
@@ -244,9 +256,11 @@ static void tests(const char* dir) {
   CHECK(snr_spd_svg(&model, &o, &result, &e) == SNR_OK);
   const char expected_view[] = "viewBox=\"0 0 256.5 256\"";
   bool found_view = false;
+
   for (size_t i = 0; i + sizeof expected_view - 1 <= result.size; i++)
     if (!memcmp(result.bytes + i, expected_view, sizeof expected_view - 1))
       found_view = true;
+
   CHECK(found_view);
   snr_buffer_free(&result);
   (void)setlocale(LC_NUMERIC, "C");
@@ -270,8 +284,10 @@ static void tests(const char* dir) {
   CHECK(writes == 1);
   sink.struct_size = 0;
   CHECK(snr_spd_png_to_output(d, &o, &sink, &e) == SNR_ERR_INVALID_ARGUMENT);
+
   for (size_t n = 0; n < 8; n++) {
     o = canvas_default();
+
     switch (n) {
       case 0:
         o.maximum_tiles = 5;
@@ -298,11 +314,14 @@ static void tests(const char* dir) {
         o.render.limits.maximum_document_work = 0;
         break;
     }
+
     result = (snr_buffer){.bytes = (uint8_t*)1, .size = 777};
     CHECK(snr_spd_png(d, &o, &result, &e) == SNR_ERR_LIMIT);
     CHECK(result.bytes == (uint8_t*)1 && result.size == 777);
   }
+
   result = (snr_buffer){0};
+
   for (size_t n = 0; n < 3; n++) {
     size_t calls = n == 0 ? 0 : n == 1 ? 5 : 50;
     o = canvas_default();
@@ -311,6 +330,7 @@ static void tests(const char* dir) {
     CHECK(snr_spd_png(d, &o, &result, &e) == SNR_ERR_CANCELLED);
     CHECK(!result.bytes);
   }
+
   o = canvas_default();
   o.abi_version++;
   CHECK(snr_spd_bitmap(d, &o, &b, &e) == SNR_ERR_INVALID_ARGUMENT);
@@ -338,22 +358,27 @@ static void tests(const char* dir) {
   CHECK(snr_spd_bitmap(&model, &o, &b, &e) == SNR_ERR_INVALID_ARGUMENT);
   spd_drawing_free(d);
   const char* bad[] = {"bad", "crc", "wrong", "truncated", "huge", "decode"};
+
   for (size_t i = 0; i < 6; i++) {
     d = open_drawing(dir, bad[i]);
     o = canvas_default();
     snr_status expected = SNR_OK;
     CHECK(snr_spd_bitmap(d, &o, &b, &e) == expected);
+
     if (!expected) {
       pixel(&b, 10, 10, 255, 255);
       snr_bitmap_free(&b);
     }
+
     o.render.strict_images = true;
     CHECK(snr_spd_bitmap(d, &o, &b, &e) ==
           (i == 4 ? SNR_ERR_LIMIT : SNR_ERR_BACKEND));
     CHECK(!b.pixels);
     spd_drawing_free(d);
   }
+
   const char* encoded[] = {"adam7", "split"};
+
   for (size_t i = 0; i < 2; i++) {
     d = open_drawing(dir, encoded[i]);
     o = canvas_default();
@@ -365,6 +390,7 @@ static void tests(const char* dir) {
     snr_bitmap_free(&b);
     spd_drawing_free(d);
   }
+
   d = open_drawing(dir, "empty");
   o = canvas_default();
   o.page = SNR_SPD_PAINTED_BOUNDS;
@@ -374,6 +400,8 @@ static void tests(const char* dir) {
   spd_drawing_free(d);
 }
 #endif
+/* Runs the drawing checks, or checks the unsupported status when SPD support
+ * is not built. */
 int main(int argc, char** argv) {
 #ifdef SNR_SPD
   CHECK(argc == 2);

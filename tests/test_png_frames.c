@@ -9,15 +9,21 @@
 #include <string.h>
 #include <time.h>
 
+/* Renders each PNG named on the command line and exits non-zero when a file
+ * does not decode or fail as its name says. */
 int main(int argc, char** argv) {
   for (int a = 1; a < argc; a++) {
     FILE* f = fopen(argv[a], "rb");
+
     if (!f) continue;
+
     fseek(f, 0, SEEK_END);
     long len = ftell(f);
     rewind(f);
     uint8_t* buf = malloc((size_t)len);
+
     if (!buf || fread(buf, 1, (size_t)len, f) != (size_t)len) return 1;
+
     fclose(f);
     sn_bitmap enc = {.encoding = SN_ENCODING_PNG, .bytes = {buf, (size_t)len}};
     sn_layer layer = {.bitmap = &enc, .is_visible = true};
@@ -40,9 +46,12 @@ int main(int argc, char** argv) {
                   strstr(argv[a], "iend_nonzero") ||
                   strstr(argv[a], "truncated_crc") ||
                   strstr(argv[a], "only_header");
+
     if (s != (reject ? SNR_ERR_BACKEND : SNR_OK)) return 1;
+
     snr_bitmap_free(&b);
     free(buf);
   }
+
   return 0;
 }

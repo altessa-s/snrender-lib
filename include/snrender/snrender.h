@@ -14,38 +14,57 @@
 extern "C" {
 #endif
 
+/* Result of every library call. SNR_OK is zero. */
 typedef enum snr_status : uint32_t {
-  SNR_OK,                   /* The result is complete. */
-  SNR_ERR_INVALID_ARGUMENT, /* Invalid pointer, range, dimensions or ABI. */
-  SNR_ERR_OUT_OF_MEMORY,    /* Allocation failed. */
-  SNR_ERR_LIMIT,            /* A configured or platform ceiling was exceeded. */
-  SNR_ERR_UNSUPPORTED,      /* Unsupported layer encoding. */
-  SNR_ERR_BACKEND,          /* Platform encoding or image decoding failed. */
-  SNR_ERR_CANCELLED         /* Cancellation was requested. */
+  /* The result is complete. */
+  SNR_OK,
+  /* Invalid pointer, range, dimensions or ABI. */
+  SNR_ERR_INVALID_ARGUMENT,
+  /* Allocation failed. */
+  SNR_ERR_OUT_OF_MEMORY,
+  /* A configured or platform ceiling was exceeded. */
+  SNR_ERR_LIMIT,
+  /* Unsupported layer encoding. */
+  SNR_ERR_UNSUPPORTED,
+  /* Platform encoding or image decoding failed. */
+  SNR_ERR_BACKEND,
+  /* Cancellation was requested. */
+  SNR_ERR_CANCELLED
 } snr_status;
+/* Optional failure details filled by a failing call. */
 typedef struct {
-  snr_status code; /* Failing status. */
-  size_t index; /* Zero-based page (source page for overlays); zero for global
-                   errors. */
-  char message[192]; /* NUL-terminated diagnostic without notebook content. */
+  /* Failing status. */
+  snr_status code;
+  /* Zero-based page (source page for overlays); zero for global errors. */
+  size_t index;
+  /* NUL-terminated diagnostic without notebook content. */
+  char message[192];
 } snr_error;
+/* Colour with straight (not premultiplied) components. */
 typedef struct {
-  double red, green, blue, alpha; /* Straight sRGB/coverage, finite in [0,1]. */
+  /* Straight sRGB/coverage, finite in [0,1]. */
+  double red, green, blue, alpha;
 } snr_color;
+/* Owned encoded output bytes, such as a PNG, SVG or PDF file. */
 typedef struct {
-  uint8_t* bytes; /* Owned file bytes; release with snr_buffer_free. */
-  size_t size;    /* Byte count; no trailing NUL is promised. */
+  /* Owned file bytes; release with snr_buffer_free. */
+  uint8_t* bytes;
+  /* Byte count; no trailing NUL is promised. */
+  size_t size;
 } snr_buffer;
 /* Premultiplied RGBA8, tightly packed, first row at the top. */
 typedef struct {
-  uint8_t* pixels; /* Owned channels; release with snr_bitmap_free. */
-  size_t width, height, stride; /* Pixel dimensions and bytes per row. */
+  /* Owned channels; release with snr_bitmap_free. */
+  uint8_t* pixels;
+  /* Pixel dimensions and bytes per row. */
+  size_t width, height, stride;
 } snr_bitmap;
 /* Straight gray and coverage planes, first row at the top. */
 typedef struct {
-  uint8_t *gray, *alpha; /* Owned planes; transparent gray is 255. */
-  size_t width,
-      height; /* Pixel dimensions; each plane has width*height bytes. */
+  /* Owned planes; transparent gray is 255. */
+  uint8_t *gray, *alpha;
+  /* Pixel dimensions; each plane has width*height bytes. */
+  size_t width, height;
 } snr_raster;
 /* Limits are checked before allocation. Defaults: 16,777,216 output and
  * decoded pixels, 10,000 document pages, 100,000,000,000 document and
@@ -54,28 +73,38 @@ typedef struct {
  * limits allow no work. The reader's own RLE limit remains an additional
  * ceiling. */
 typedef struct {
-  size_t maximum_pixels; /* Output pixels per page; default 16,777,216. */
-  size_t maximum_decoded_pixels; /* Source sheet/image pixels; same default. */
-  size_t maximum_pages;          /* Pages per PDF call; default 10,000. */
-  size_t maximum_work; /* Per-page work; default 1e9. Charges source/output
-                        * pixels, layers, encoded header dimensions,
-                        * annotation scans and 256 units per recognition byte
-                        * (including worst-case new glyph storage), plus actual
-                        * spacing neighbour and glyph-map comparisons. */
-  uint64_t maximum_document_work; /* Cumulative PDF work; default 1e11.
-                                   * All pages are checked before drawing. */
-  size_t maximum_output_bytes;    /* Encoded bytes per call; default 512 MiB. */
-  double minimum_scale;           /* Inclusive lower bound; default 1/64. */
-  double maximum_scale;           /* Inclusive upper bound; default 8. */
+  /* Output pixels per page; default 16,777,216. */
+  size_t maximum_pixels;
+  /* Source sheet/image pixels; same default. */
+  size_t maximum_decoded_pixels;
+  /* Pages per PDF call; default 10,000. */
+  size_t maximum_pages;
+  /* Per-page work; default 1e9. Charges source/output pixels, layers, encoded
+   * header dimensions, annotation scans and 256 units per recognition byte
+   * (including worst-case new glyph storage), plus actual spacing neighbour
+   * and glyph-map comparisons. */
+  size_t maximum_work;
+  /* Cumulative PDF work; default 1e11. All pages are checked before drawing. */
+  uint64_t maximum_document_work;
+  /* Encoded bytes per call; default 512 MiB. */
+  size_t maximum_output_bytes;
+  /* Inclusive lower bound; default 1/64. */
+  double minimum_scale;
+  /* Inclusive upper bound; default 8. */
+  double maximum_scale;
 } snr_limits;
 /* Return true to cancel. Contexts are borrowed until the call returns. */
 typedef bool (*snr_cancel_fn)(void* context);
 /* PDF progress: zero before rendering, then one call per completed page. */
 typedef void (*snr_progress_fn)(void* context, size_t completed, size_t total);
+/* Severity of a message passed to the log sink. */
 typedef enum snr_log_level : uint32_t {
-  SNR_LOG_DEBUG, /* An optional annotation or recognition run was omitted. */
-  SNR_LOG_WARNING = 2, /* Annotation placement may be unreliable. */
-  SNR_LOG_ERROR = 1    /* A damaged image layer was omitted. */
+  /* An optional annotation or recognition run was omitted. */
+  SNR_LOG_DEBUG,
+  /* Annotation placement may be unreliable. */
+  SNR_LOG_WARNING = 2,
+  /* A damaged image layer was omitted. */
+  SNR_LOG_ERROR = 1
 } snr_log_level;
 /* Message storage is borrowed and valid only during the callback. */
 typedef void (*snr_log_sink)(snr_log_level level, const char* message,
@@ -88,48 +117,58 @@ typedef void (*snr_log_sink)(snr_log_level level, const char* message,
  * Callbacks run synchronously on the calling thread and must return normally.
  * Cancellation is checked before pages, layers and rows. */
 typedef struct {
-  uint32_t abi_version; /* Matching SNR_OPTIONS_ABI or SNR_OUTPUT_ABI. */
-  size_t struct_size; /* sizeof this complete structure, or a larger prefix. */
-  double scale; /* Default 1; output sides are ceil(sheet pixels * scale). */
-  bool
-      include_background; /* Include notebook background layer; default true. */
-  bool has_background;    /* Use the explicit canvas colour; default false. */
-  bool recognition;       /* Searchable nonpainting PDF text; default true.
-                           * Stored order in the stream, words never fused, each
-                           * word findable on its box for ordered nonoverlapping lines
-                           * with pitch > H/16 + 0.05W (height H, width W).
-                           * Overlapping or nested boxes and extreme height ratios
-                           * are outside this guarantee. Denser lines may fuse.
-                           * Geometric order is the viewer's. Fixture search
-                           * tolerance is 1/4 box height.
-                           * Very dense long words require raw extraction; default
-                           * geometric extraction may suppress repeated characters.
-                           * Cairo permits 65,533 distinct scalar/chunk entries per
-                           * document; exceeding this returns SNR_ERR_LIMIT with a
-                           * diagnostic identifying the recognition font ceiling.
-                           * Other formats remain image-only. No OCR is performed.
-                           * Invalid UTF-8 and invalid/outside boxes are omitted.
-                           * Cc controls, surrogates and noncharacters are removed.
-                           * Apple uses one CTLine per word; shaped Arabic and Indic
-                           * text may extract as fragments. Hebrew remains intact.
-                           * Cairo uses visual-order RTL clusters: pdftotext returns
-                           * logical Arabic/Hebrew, but pypdf exposes visual order.
-                           * Full Unicode bidi layout and mixed-script reading order
-                           * are not guaranteed by either backend.
-                           * Apple drops colour-font words; Cairo maps text clusters
-                           * to a blank glyph, so colour glyphs never reach the page.
-                           */
-  snr_color
-      background;    /* Explicit canvas colour when has_background is true. */
-  snr_limits limits; /* Resource ceilings from snr_limits_default. */
-  snr_cancel_fn cancel;     /* Optional synchronous cancellation callback. */
-  void* cancel_context;     /* Borrowed context; default null. */
-  snr_progress_fn progress; /* Optional synchronous PDF progress callback. */
-  void* progress_context;   /* Borrowed context; default null. */
-  const char* title;        /* Borrowed NUL-terminated UTF-8 PDF metadata title.
-                             * Null selects "Supernote notebook". Notebook titles
-                             * are bitmap regions: outline labels are generated as
-                             * "Page N — title K" and nested by their level. */
+  /* Matching SNR_OPTIONS_ABI or SNR_OUTPUT_ABI. */
+  uint32_t abi_version;
+  /* sizeof this complete structure, or a larger prefix. */
+  size_t struct_size;
+  /* Default 1; output sides are ceil(sheet pixels * scale). */
+  double scale;
+  /* Include notebook background layer; default true. */
+  bool include_background;
+  /* Use the explicit canvas colour; default false. */
+  bool has_background;
+  /* Searchable nonpainting PDF text; default true.
+   * Stored order in the stream, words never fused, each
+   * word findable on its box for ordered nonoverlapping lines
+   * with pitch > H/16 + 0.05W (height H, width W).
+   * Overlapping or nested boxes and extreme height ratios
+   * are outside this guarantee. Denser lines may fuse.
+   * Geometric order is the viewer's. Fixture search
+   * tolerance is 1/4 box height.
+   * Very dense long words require raw extraction; default
+   * geometric extraction may suppress repeated characters.
+   * Cairo permits 65,533 distinct scalar/chunk entries per
+   * document; exceeding this returns SNR_ERR_LIMIT with a
+   * diagnostic identifying the recognition font ceiling.
+   * Other formats remain image-only. No OCR is performed.
+   * Invalid UTF-8 and invalid/outside boxes are omitted.
+   * Cc controls, surrogates and noncharacters are removed.
+   * Apple uses one CTLine per word; shaped Arabic and Indic
+   * text may extract as fragments. Hebrew remains intact.
+   * Cairo uses visual-order RTL clusters: pdftotext returns
+   * logical Arabic/Hebrew, but pypdf exposes visual order.
+   * Full Unicode bidi layout and mixed-script reading order
+   * are not guaranteed by either backend.
+   * Apple drops colour-font words; Cairo maps text clusters
+   * to a blank glyph, so colour glyphs never reach the page.
+   */
+  bool recognition;
+  /* Explicit canvas colour when has_background is true. */
+  snr_color background;
+  /* Resource ceilings from snr_limits_default. */
+  snr_limits limits;
+  /* Optional synchronous cancellation callback. */
+  snr_cancel_fn cancel;
+  /* Borrowed context; default null. */
+  void* cancel_context;
+  /* Optional synchronous PDF progress callback. */
+  snr_progress_fn progress;
+  /* Borrowed context; default null. */
+  void* progress_context;
+  /* Borrowed NUL-terminated UTF-8 PDF metadata title. Null selects
+   * "Supernote notebook". Notebook titles are bitmap regions: outline labels
+   * are generated as "Page N — title K" and nested by their level. */
+  const char* title;
   /* Default false: log and skip damaged image layers. True aborts on decode
    * failure. JPEG requires EOI and excludes TEM; incomplete camera files are
    * skipped by default and rejected in strict mode. Limits, cancellation and
@@ -150,10 +189,14 @@ typedef struct {
  * Discard partial output on failure. The callback must not reenter the
  * library. */
 typedef struct {
-  uint32_t abi_version; /* Matching SNR_OPTIONS_ABI or SNR_OUTPUT_ABI. */
-  size_t struct_size; /* sizeof this complete structure, or a larger prefix. */
+  /* Matching SNR_OPTIONS_ABI or SNR_OUTPUT_ABI. */
+  uint32_t abi_version;
+  /* sizeof this complete structure, or a larger prefix. */
+  size_t struct_size;
+  /* Receives each chunk of output in order; returns SNR_OK to continue. */
   snr_status (*write)(void* context, const uint8_t* bytes, size_t size);
-  void* context; /* Borrowed write callback context. */
+  /* Borrowed write callback context. */
+  void* context;
 } snr_output;
 /* Coordinates: notebook sheets and link boxes use device pixels, origin at
  * top left, x right and y down. Recognition boxes use millimetres. PDF size
@@ -178,14 +221,19 @@ SNR_API const char* snr_version(void);
 SNR_API const char* snr_status_string(snr_status status);
 /* Return independent values with the defaults documented above. */
 SNR_API snr_limits snr_limits_default(void);
+/* Return independent rendering options with every default filled in. */
 SNR_API snr_options snr_options_default(void);
+/* Free the bytes of a buffer and zero it; null is accepted. */
 SNR_API void snr_buffer_free(snr_buffer* buffer);
+/* Free the pixels of a bitmap and zero it; null is accepted. */
 SNR_API void snr_bitmap_free(snr_bitmap* bitmap);
+/* Free the planes of a raster and zero it; null is accepted. */
 SNR_API void snr_raster_free(snr_raster* raster);
 /* Install and silence may race with rendering. Keep callback contexts alive
  * until every rendering thread that could have seen them has joined. The
  * sink is silent by default and never receives notebook content. */
 SNR_API void snr_log_install(snr_log_sink sink, void* context);
+/* Remove the installed sink so that messages are discarded again. */
 SNR_API void snr_log_silence(void);
 /* Render one zero-based page into owned premultiplied pixels.
  * Notebook and options are borrowed, immutable, and never modified. Output
@@ -237,15 +285,19 @@ SNR_API void snr_log_silence(void);
 /* Streaming equivalents. The descriptor is never modified and error stays
  * untouched on success. On failure discard any partial external byte stream.
  * PNG/PDF stream as encoded; SVG buffers its PNG for base64 conversion. */
+/* Streaming form of snr_page_png. */
 [[nodiscard]] SNR_API snr_status snr_page_png_to_output(
     const sn_notebook* notebook, size_t page, const snr_options* options,
     const snr_output* output, snr_error* error);
+/* Streaming form of snr_page_svg. */
 [[nodiscard]] SNR_API snr_status snr_page_svg_to_output(
     const sn_notebook* notebook, size_t page, const snr_options* options,
     const snr_output* output, snr_error* error);
+/* Streaming form of snr_document_pdf. */
 [[nodiscard]] SNR_API snr_status snr_document_pdf_to_output(
     const sn_notebook* notebook, size_t first, size_t count,
     const snr_options* options, const snr_output* output, snr_error* error);
+/* Streaming form of snr_page_pdf. */
 [[nodiscard]] SNR_API snr_status snr_page_pdf_to_output(
     const sn_notebook* notebook, size_t page, const snr_options* options,
     const snr_output* output, snr_error* error);
@@ -276,29 +328,55 @@ SNR_API void snr_log_silence(void);
  * ranges and page queries use zero-based source document indexes. */
 #define SNR_OVERLAY_ABI 2u
 #define SNR_OVERLAY_RESULT_ABI 1u
+/* Diagnostics of one overlay call, filled through snr_overlay_options.result.
+ * Initialize abi_version with SNR_OVERLAY_RESULT_ABI and struct_size with
+ * sizeof. */
 typedef struct {
+  /* Must be SNR_OVERLAY_RESULT_ABI. */
   uint32_t abi_version;
+  /* sizeof this complete structure, or a larger prefix. */
   size_t struct_size;
+  /* Source pages drawn with mark annotations (one for a page preview), and
+   * the sheets and highlights dropped for pointing outside the source PDF. */
   size_t annotated_pages_drawn, sheets_dropped, highlights_dropped;
+  /* Largest disagreement, in sheet pixels, between a highlight rectangle and
+   * its paired document rectangle. */
   double worst_paired_residual;
+  /* Source pages whose highlights carried rectangle pairs, and the signature
+   * fields found in the source PDF. */
   size_t pages_checked_by_pairs, signature_fields;
+  /* The mark has annotations but none refers to a source page; paired
+   * rectangles were checked and none agrees within 3 pixels. */
   bool all_annotations_dropped, no_pairs_agree;
 } snr_overlay_result;
+/* Resource ceiling specific to overlay calls. */
 typedef struct {
-  size_t
-      maximum_source_bytes; /* Default 512 MiB; parser scratch is at most
-                             * 16 times the source size, with a 1 MiB floor. */
+  /* Default 512 MiB; parser scratch is at most 16 times the source size, with
+   * a 1 MiB floor. */
+  size_t maximum_source_bytes;
 } snr_overlay_limits;
+/* Kind of document a mark was made on. */
 typedef enum snr_document_kind : uint32_t {
+  /* A PDF source; the only supported kind. */
   SNR_DOCUMENT_PDF,
+  /* An EPUB source; rejected with SNR_ERR_UNSUPPORTED. */
   SNR_DOCUMENT_EPUB
 } snr_document_kind;
+/* Options of the snr_mark_* functions. Start with
+ * snr_overlay_options_default. */
 typedef struct {
+  /* Must be SNR_OVERLAY_ABI. */
   uint32_t abi_version;
+  /* sizeof this complete structure, or a larger prefix. */
   size_t struct_size;
+  /* Rendering options for ink and previews; its limits bound overlay work. */
   snr_options render;
+  /* Kind of the source document; the caller must supply it. */
   snr_document_kind source_kind;
+  /* Reject out-of-range annotations and inconsistent highlight geometry
+   * instead of logging and dropping them. */
   bool strict;
+  /* Overlay-specific resource ceilings. */
   snr_overlay_limits limits;
   /* Optional borrowed result, initialized with ABI and sizeof. Reset on entry
    * and filled as work proceeds, including diagnostics on failed calls. */
@@ -315,24 +393,32 @@ typedef struct {
                                                      void (*unlock)(void*),
                                                      void* context,
                                                      snr_error* error);
+/* Return independent overlay options with every default filled in. */
 SNR_API snr_overlay_options snr_overlay_options_default(void);
 /* Reports whether a sheet or highlight refers to this document page. */
 [[nodiscard]] SNR_API snr_status snr_mark_page_has_annotations(
     const sn_notebook* mark, size_t page, bool* out, snr_error* error);
+/* Export source pages first..first+count-1 as a PDF with the mark's ink and
+ * highlights drawn over them. */
 [[nodiscard]] SNR_API snr_status snr_mark_document_pdf(
     const sn_notebook* mark, const uint8_t* pdf, size_t size, size_t first,
     size_t count, const snr_overlay_options* options, snr_buffer* out,
     snr_error* error);
+/* Streaming form of snr_mark_document_pdf. */
 [[nodiscard]] SNR_API snr_status snr_mark_document_pdf_to_output(
     const sn_notebook* mark, const uint8_t* pdf, size_t size, size_t first,
     size_t count, const snr_overlay_options* options, const snr_output* out,
     snr_error* error);
+/* Render one source page with the mark's ink into owned premultiplied
+ * pixels. */
 [[nodiscard]] SNR_API snr_status snr_mark_page_bitmap(
     const sn_notebook* mark, const uint8_t* pdf, size_t size, size_t page,
     const snr_overlay_options* options, snr_bitmap* out, snr_error* error);
+/* Encode one source page with the mark's ink as an RGBA PNG. */
 [[nodiscard]] SNR_API snr_status snr_mark_page_png(
     const sn_notebook* mark, const uint8_t* pdf, size_t size, size_t page,
     const snr_overlay_options* options, snr_buffer* out, snr_error* error);
+/* Streaming form of snr_mark_page_png. */
 [[nodiscard]] SNR_API snr_status snr_mark_page_png_to_output(
     const sn_notebook* mark, const uint8_t* pdf, size_t size, size_t page,
     const snr_overlay_options* options, const snr_output* out,
@@ -370,22 +456,30 @@ SNR_API snr_overlay_options snr_overlay_options_default(void);
  * scans; opaque engine loading is synchronous and cannot be interrupted or
  * fully metered by these limits. */
 #define SNR_PDF_TEXT_ABI 1u
+/* Options of snr_pdf_page_text. Start with snr_pdf_text_options_default. */
 typedef struct {
+  /* Must be SNR_PDF_TEXT_ABI. */
   uint32_t abi_version;
+  /* sizeof this complete structure, or a larger prefix. */
   size_t struct_size;
-  snr_limits
-      limits; /* Only work, document work, pages and output bytes apply. */
-  size_t
-      maximum_source_bytes; /* Default 512 MiB; scratch max(1 MiB,16*size). */
-  size_t
-      maximum_rectangles; /* Default 4,096; zero permits only an empty union. */
-  size_t maximum_characters; /* Engine page characters; default 1,048,576. */
+  /* Only work, document work, pages and output bytes apply. */
+  snr_limits limits;
+  /* Default 512 MiB; scratch max(1 MiB,16*size). */
+  size_t maximum_source_bytes;
+  /* Default 4,096; zero permits only an empty union. */
+  size_t maximum_rectangles;
+  /* Engine page characters; default 1,048,576. */
+  size_t maximum_characters;
+  /* Optional synchronous cancellation callback. */
   snr_cancel_fn cancel;
+  /* Borrowed context passed to cancel; default null. */
   void* cancel_context;
 } snr_pdf_text_options;
 /* Null options use defaults; larger structures accepted, complete prefix
  * required. Start with this initializer before overriding fields. */
 SNR_API snr_pdf_text_options snr_pdf_text_options_default(void);
+/* Extract the text inside rects from one zero-based page of a PDF held in
+ * memory, as owned UTF-8 in out. */
 [[nodiscard]] SNR_API snr_status snr_pdf_page_text(
     const uint8_t* pdf, size_t size, size_t page, const sn_rect* rects,
     size_t rect_count, const snr_pdf_text_options* options, snr_buffer* out,
@@ -400,12 +494,18 @@ SNR_API snr_pdf_text_options snr_pdf_text_options_default(void);
  */
 typedef struct spd_drawing spd_drawing;
 #define SNR_SPD_ABI 1u
+/* How an Atelier drawing is framed into a page. */
 typedef enum snr_spd_page : uint32_t {
+  /* Clip to the canvas surface around the saved viewport. */
   SNR_SPD_CANVAS,
+  /* Frame the union of painted tiles; the default. */
   SNR_SPD_PAINTED_BOUNDS
 } snr_spd_page;
+/* Options of the snr_spd_* functions. Start with snr_spd_options_default. */
 typedef struct {
+  /* Must be SNR_SPD_ABI. */
   uint32_t abi_version;
+  /* sizeof this complete structure, or a larger prefix. */
   size_t struct_size;
   /* scale, background, strict_images, limits and cancellation apply. Defaults
    * are white, scale 1, skip damaged tiles. Recognition, include_background,
@@ -426,8 +526,8 @@ typedef struct {
    * omits layer id 9999. No visibility flags are guessed from unknown fields.
    */
   bool include_reference_layer;
-  size_t
-      maximum_tiles; /* All listed tiles, including omitted; default 262144. */
+  /* All listed tiles, including omitted; default 262144. */
+  size_t maximum_tiles;
   /* Cumulative decoded RGBA tile bytes plus source/output page buffers;
    * excludes opaque platform codec/encoder scratch. Default 256 MiB. */
   size_t maximum_decoded_bytes;
@@ -435,25 +535,32 @@ typedef struct {
 /* Geometry and work accounting are documented in README's Atelier section.
  * Null options select defaults. Zero ceilings permit no corresponding work. */
 SNR_API snr_spd_options snr_spd_options_default(void);
+/* Render the drawing into owned premultiplied pixels. */
 [[nodiscard]] SNR_API snr_status snr_spd_bitmap(const spd_drawing* drawing,
                                                 const snr_spd_options* options,
                                                 snr_bitmap* out,
                                                 snr_error* error);
+/* Encode the drawing as an RGBA PNG. */
 [[nodiscard]] SNR_API snr_status snr_spd_png(const spd_drawing* drawing,
                                              const snr_spd_options* options,
                                              snr_buffer* out, snr_error* error);
+/* Encode the drawing as SVG containing a lossless PNG. */
 [[nodiscard]] SNR_API snr_status snr_spd_svg(const spd_drawing* drawing,
                                              const snr_spd_options* options,
                                              snr_buffer* out, snr_error* error);
+/* Encode the drawing as a one-page PDF. */
 [[nodiscard]] SNR_API snr_status snr_spd_pdf(const spd_drawing* drawing,
                                              const snr_spd_options* options,
                                              snr_buffer* out, snr_error* error);
+/* Streaming form of snr_spd_png. */
 [[nodiscard]] SNR_API snr_status snr_spd_png_to_output(
     const spd_drawing* drawing, const snr_spd_options* options,
     const snr_output* out, snr_error* error);
+/* Streaming form of snr_spd_svg. */
 [[nodiscard]] SNR_API snr_status snr_spd_svg_to_output(
     const spd_drawing* drawing, const snr_spd_options* options,
     const snr_output* out, snr_error* error);
+/* Streaming form of snr_spd_pdf. */
 [[nodiscard]] SNR_API snr_status snr_spd_pdf_to_output(
     const spd_drawing* drawing, const snr_spd_options* options,
     const snr_output* out, snr_error* error);

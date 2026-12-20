@@ -7,15 +7,19 @@
 /* True when the page has an annotation with an appearance dictionary. */
 static bool has_appearances(CGPDFPageRef p) {
   CGPDFArrayRef annotations = nullptr;
+
   if (!CGPDFDictionaryGetArray(CGPDFPageGetDictionary(p), "Annots",
                                &annotations))
     return false;
+
   for (size_t i = 0; i < CGPDFArrayGetCount(annotations); i++) {
     CGPDFDictionaryRef annotation = nullptr, appearance = nullptr;
+
     if (CGPDFArrayGetDictionary(annotations, i, &annotation) &&
         CGPDFDictionaryGetDictionary(annotation, "AP", &appearance))
       return true;
   }
+
   return false;
 }
 /* CoreGraphics draws page content but never annotations, which PDFium draws.
@@ -28,9 +32,12 @@ static snr_status draw(const uint8_t* bytes, size_t size, size_t page,
       CGDataProviderCreateWithData(nullptr, bytes, size, nullptr);
   CGPDFDocumentRef doc =
       provider ? CGPDFDocumentCreateWithProvider(provider) : nullptr;
+
   if (provider) CGDataProviderRelease(provider);
+
   snr_status s = SNR_OK;
   CGPDFPageRef p = nullptr;
+
   if (!doc || CGPDFDocumentIsEncrypted(doc))
     s = snr_fail(e, SNR_ERR_BACKEND, page,
                  "source PDF is damaged or encrypted");
@@ -38,17 +45,21 @@ static snr_status draw(const uint8_t* bytes, size_t size, size_t page,
     s = snr_fail(e, SNR_ERR_BACKEND, page, "source PDF page tree disagreement");
   else if (!(p = CGPDFDocumentGetPage(doc, page + 1)))
     s = snr_fail(e, SNR_ERR_BACKEND, page, "source PDF rendering failed");
+
   if (!s && rewrite && has_appearances(p)) {
     snr_buffer flat = {0};
     size_t drawn = 0;
     s = snr_source_flatten(bytes, size, page, limits, false, &flat, &drawn, e);
     CGPDFDocumentRelease(doc);
+
     if (!s)
       s = drawn ? draw(flat.bytes, flat.size, page, count, limits, false, b, e)
                 : draw(bytes, size, page, count, limits, false, b, e);
+
     snr_buffer_free(&flat);
     return s;
   }
+
   if (!s) {
     CGColorSpaceRef rgb = CGColorSpaceCreateDeviceRGB();
     CGContextRef c =
@@ -56,6 +67,7 @@ static snr_status draw(const uint8_t* bytes, size_t size, size_t page,
                   b->pixels, b->width, b->height, 8, b->stride, rgb,
                   kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big)
             : nullptr;
+
     if (rgb) CGColorSpaceRelease(rgb);
     if (!c)
       s = snr_fail(e, SNR_ERR_BACKEND, page, "source PDF rendering failed");
@@ -72,6 +84,7 @@ static snr_status draw(const uint8_t* bytes, size_t size, size_t page,
       double w = swapped ? crop.size.height : crop.size.width;
       double h = swapped ? crop.size.width : crop.size.height;
       CGContextScaleCTM(c, (double)b->width / w, (double)b->height / h);
+
       switch (rotation) {
         case 90:
           CGContextTranslateCTM(c, 0, crop.size.width);
@@ -88,11 +101,13 @@ static snr_status draw(const uint8_t* bytes, size_t size, size_t page,
         default:
           break;
       }
+
       CGContextTranslateCTM(c, -crop.origin.x, -crop.origin.y);
       /* A page without content draws nothing. Asking CoreGraphics to draw it
        * anyway makes its missing-stream path retain an otherwise unreachable
        * CGPDFContentStream. */
       CGPDFObjectRef contents = nullptr;
+
       if (CGPDFDictionaryGetObject(CGPDFPageGetDictionary(p), "Contents",
                                    &contents) &&
           CGPDFObjectGetType(contents) != kCGPDFObjectTypeNull)
@@ -100,15 +115,27 @@ static snr_status draw(const uint8_t* bytes, size_t size, size_t page,
     }
     if (c) CGContextRelease(c);
   }
+
   if (doc) CGPDFDocumentRelease(doc);
+
   return s;
 }
+/* Source readers render the displayed crop, after the page's rotation, with
+ * the annotations' normal appearances. limits bound any PDF editing the
+ * reader needs for that. */
 snr_status snr_source_bitmap(const uint8_t* bytes, size_t size, size_t page,
                              size_t count, const spe_limits* limits,
                              snr_bitmap* b, snr_error* e) {
   return draw(bytes, size, page, count, limits, true, b, e);
 }
 
+/* Set once before PDFium use. Both callbacks and context must remain alive
+ * for the process lifetime. Late or repeated installation is rejected.
+ * Cairo previews must not overlap any other PDFium use in the process,
+ * including rmrender-lib, unless every user shares this lock. A host whose
+ * callbacks take a non-recursive lock must not hold it while calling a
+ * preview, or the preview deadlocks. PDF export does not use PDFium. Other
+ * backends return SNR_ERR_UNSUPPORTED. */
 snr_status snr_pdfium_set_lock(void (*lock)(void*), void (*unlock)(void*),
                                void* context, snr_error* error) {
   (void)lock;

@@ -201,4 +201,4 @@ jobs:
         with:
           python-version: '3.13'
       - run: python3 -m pip install clang-format==21.1.8
-      - run: git ls-files '*.c' '*.h' '*.m' | xargs clang-format --dry-run --Werror
+      - run: git ls-files '*.c' '*.h' '*.cpp' '*.m' | xargs clang-format --dry-run --Werror

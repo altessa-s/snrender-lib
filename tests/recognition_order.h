@@ -4,6 +4,8 @@
 #ifndef RECOGNITION_ORDER_H
 #define RECOGNITION_ORDER_H
 #include <snrender/snrender.h>
+/* Initialise an sn_string from a string literal, its length excluding the
+ * terminator. */
 #define ORDER_TEXT(s) {s, sizeof(s) - 1}
 /* Deliberately uneven boxes, touching punctuation, and unboxed separators.
  * These are synthetic recognition words, independent of notebook fixtures. */
@@ -33,10 +35,13 @@ static const sn_word order_words[] = {
     {ORDER_TEXT(" "), {.is_null = true}},
     {ORDER_TEXT("\xd1\x86\xd0\xb2\xd0\xb5\xd1\x82"), {33, 27, 16, 5, false}},
 };
+/* Text the words above must read back as, with separators and line breaks
+ * resolved. */
 static const char order_expected[] =
     "Alpha Beta : Gamma Delta .\nEpsilon Zeta Eta\n"
     "\xd0\x96\xd1\x91\xd0\xbb\xd1\x82\xd1\x8b\xd0\xb9 "
     "\xd1\x86\xd0\xb2\xd0\xb5\xd1\x82";
+/* Recognition element holding the words and the expected label. */
 static const sn_element order_element = {
     .label = ORDER_TEXT(order_expected),
     .words = order_words,

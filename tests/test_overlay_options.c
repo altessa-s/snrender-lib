@@ -7,6 +7,8 @@
 #include <string.h>
 
 #include "source_pdf.h"
+/* Return 1 from the enclosing function with the line and expression when x is
+ * false. */
 #define CHECK(x)                                      \
   do {                                                \
     if (!(x)) {                                       \
@@ -14,15 +16,22 @@
       return 1;                                       \
     }                                                 \
   } while (0)
+
 #ifdef SNR_OVERLAY_SUPPORTED
+/* Count of warnings about disagreeing pairs, and of all warnings. */
 static size_t warnings, all_warnings;
+/* Log callback that counts warnings. */
 static void count_warning(snr_log_level level, const char* message,
                           void* context) {
   (void)context;
+
   if (level == SNR_LOG_WARNING) all_warnings++;
   if (level == SNR_LOG_WARNING && strstr(message, "disagree")) warnings++;
 }
 #endif
+/* Overlay option and result contract: argument validation, unsupported kinds,
+ * strict and default handling of disagreeing pairs, dropped sheets, output
+ * limits and preview density. */
 int main(void) {
   sn_page page = {.number = 2, .size = {120, 160}};
   sn_notebook n = {.kind = SN_KIND_MARK,
@@ -82,8 +91,10 @@ int main(void) {
                              &bitmap, &e) == SNR_OK);
   CHECK(bitmap.width == 120 && bitmap.height == 160);
   CHECK(!result.annotated_pages_drawn);
+
   for (size_t i = 0; i < bitmap.stride * bitmap.height; i++)
     CHECK(bitmap.pixels[i] == 255);
+
   snr_bitmap_free(&bitmap);
 
   /* An annotated export reports the output limit by its own name at every
@@ -106,12 +117,14 @@ int main(void) {
         result.worst_paired_residual < 0.001);
   snr_buffer full = b;
   b = (snr_buffer){0};
+
   for (size_t limit = 1; limit < full.size; limit++) {
     o.render.limits.maximum_output_bytes = limit;
     CHECK(snr_mark_document_pdf(&marked, source_pdf, sizeof source_pdf, 0,
                                 SIZE_MAX, &o, &b, &e) == SNR_ERR_LIMIT);
     CHECK(!b.bytes && !strcmp(e.message, "output byte limit exceeded"));
   }
+
   o.render.limits.maximum_output_bytes = full.size;
   CHECK(snr_mark_document_pdf(&marked, source_pdf, sizeof source_pdf, 0,
                               SIZE_MAX, &o, &b, &e) == SNR_OK);
@@ -159,6 +172,7 @@ int main(void) {
                              .page_count = 1};
   all_warnings = 0;
   snr_log_install(count_warning, nullptr);
+
   for (int strict = 0; strict < 2; strict++) {
     o.strict = strict;
     CHECK(snr_mark_document_pdf(&handwriting, source_pdf, sizeof source_pdf, 0,
@@ -167,6 +181,7 @@ int main(void) {
           !result.pages_checked_by_pairs);
     snr_buffer_free(&b);
   }
+
   snr_log_silence();
   CHECK(!all_warnings);
   o.strict = false;
