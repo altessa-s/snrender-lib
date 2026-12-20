@@ -51,7 +51,7 @@ if(NOT TARGET SNNote::snnote)
     endif()
 endif()
 # Like PDFium, SPD is an explicit opt-in: OFF never searches or downloads it.
-set(SNR_SPD_COMMIT 8f225093320433c2c5001226bd1f3db5cf236403)
+set(SNR_SPD_COMMIT a5dc869f569d5bc096853de3fa01d2b32ba3d9ad)
 set(SNRENDER_SPD_SOURCE "" CACHE PATH "Build SNSpd from this source directory")
 if(SNRENDER_ENABLE_SPD)
     if(SNRENDER_SPD_SOURCE)

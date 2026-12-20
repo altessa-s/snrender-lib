@@ -571,7 +571,7 @@ LICENSE, COPYRIGHT and README.md. Builds use Release, WERROR, tools enabled,
 `BUILD_SHARED_LIBS=OFF`, Apple on macOS and Cairo on Linux/Windows, with PDFium
 previews enabled on Cairo. Dependencies are not bundled. Consumers supply
 snnote-lib at pinned commit `cfeee847444059e19a2bbf4be0fdf66ce388f4a3`,
-snspd-lib at pinned commit `8f225093320433c2c5001226bd1f3db5cf236403`, zlib,
+snspd-lib at pinned commit `a5dc869f569d5bc096853de3fa01d2b32ba3d9ad`, zlib,
 and, for Cairo builds, Cairo, FreeType and GdkPixbuf. Cairo previews additionally
 need PDFium at build and runtime, including its license notices when redistributed.
 The Linux and Windows command-line tools link the PDFium shared library
@@ -635,7 +635,7 @@ sample. Transparent/off-page tiles and independent thumbnail fitting remain
 possible; additional independent exports are needed to confirm page anchoring
 and viewport scale semantics. The reader's geometry helpers subtract the
 viewport point without applying scale or a half-page offset. See SNSpd's
-[format evidence](https://github.com/altessa-s/snspd-lib/blob/v1.0.1/docs/format.md#tile-grid).
+[format evidence](https://github.com/altessa-s/snspd-lib/blob/v1.0.2/docs/format.md#tile-grid).
 
 `SNR_SPD_PAINTED_BOUNDS` instead exports the union of selected stored tile
 rectangles, including transparent/damaged tiles, translating it to the top
