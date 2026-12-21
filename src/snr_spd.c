@@ -200,11 +200,13 @@ static snr_status validate_tile(spd_plan* p, const spd_tile* t) {
   return s;
 }
 
-/* Validate the drawing and options and compute framing, sizes, work and
- * decoded bytes; checks every tile against the limits. */
-static snr_status make_plan(const spd_drawing* d, const snr_spd_options* input,
-                            spd_plan* p, snr_error* e) {
+/* Validate the drawing and the options, copy the options into the plan with
+ * defaults applied, and read the canvas density and saved viewport. */
+static snr_status plan_options(const spd_drawing* d,
+                               const snr_spd_options* input, spd_plan* p,
+                               snr_error* e) {
   *p = (spd_plan){.options = snr_spd_options_default()};
+
   if (input) {
     if (input->abi_version != SNR_SPD_ABI || input->struct_size < sizeof *input)
       return snr_fail(e, SNR_ERR_INVALID_ARGUMENT, 0,
@@ -251,10 +253,27 @@ static snr_status make_plan(const spd_drawing* d, const snr_spd_options* input,
   if (snr_cancelled(&o->render))
     return snr_fail(e, SNR_ERR_CANCELLED, 0, "drawing cancelled");
 
-  double right = 0, bottom = 0;
-  bool bounds = false;
-  size_t count = 0, valid_tiles = 0;
-  s = charge(p, d->layer_count);
+  return SNR_OK;
+}
+/* Painted extent of the selected tiles and the count of tiles that passed
+ * their dimension check, gathered while the tiles are charged. */
+typedef struct {
+  /* Right and bottom page-space edges of the painted tiles. */
+  double right, bottom;
+  /* Whether any selected tile was placed; the plan's x and y then hold the
+   * top-left corner. */
+  bool bounds;
+  /* Tiles whose decode work and bytes were reserved. */
+  size_t valid_tiles;
+} tile_extent;
+/* Charge every layer and tile against the tile, work and decoded-byte limits,
+ * check each selected tile's placement and dimensions, and record the
+ * painted extent. */
+static snr_status plan_tiles(const spd_drawing* d, spd_plan* p, tile_extent* t,
+                             snr_error* e) {
+  const snr_spd_options* o = &p->options;
+  size_t count = 0;
+  snr_status s = charge(p, d->layer_count);
 
   if (s) return snr_fail(e, s, 0, "drawing layer work limit");
 
@@ -278,9 +297,9 @@ static snr_status make_plan(const spd_drawing* d, const snr_spd_options* input,
       if (snr_cancelled(&o->render))
         return snr_fail(e, SNR_ERR_CANCELLED, j, "drawing cancelled");
 
-      const spd_tile* t = l->tiles + j;
+      const spd_tile* tile = l->tiles + j;
       double x, y;
-      tile_origin(p, t, &x, &y);
+      tile_origin(p, tile, &x, &y);
       double r = x + 128 * p->zoom, b = y + 128 * p->zoom;
 
       if (!isfinite(x) || !isfinite(y) || !isfinite(r) || !isfinite(b) ||
@@ -288,23 +307,23 @@ static snr_status make_plan(const spd_drawing* d, const snr_spd_options* input,
         return snr_fail(e, SNR_ERR_LIMIT, j,
                         "drawing coordinate precision limit");
 
-      if (!bounds) {
+      if (!t->bounds) {
         p->x = x;
         p->y = y;
-        right = r;
-        bottom = b;
-        bounds = true;
+        t->right = r;
+        t->bottom = b;
+        t->bounds = true;
       } else {
         p->x = fmin(p->x, x);
         p->y = fmin(p->y, y);
-        right = fmax(right, r);
-        bottom = fmax(bottom, b);
+        t->right = fmax(t->right, r);
+        t->bottom = fmax(t->bottom, b);
       }
 
-      if (charge(p, t->png.size))
+      if (charge(p, tile->png.size))
         return snr_fail(e, SNR_ERR_LIMIT, j, "drawing encoded work limit");
 
-      s = tile_size(t, &p->options.render);
+      s = tile_size(tile, &p->options.render);
 
       if (s && o->render.strict_images)
         return snr_fail(e, s, j, "drawing tile dimensions rejected");
@@ -313,16 +332,26 @@ static snr_status make_plan(const spd_drawing* d, const snr_spd_options* input,
       /* Reserve all encoded passes: validator CRC, backend CRC, and codec
        * input. Also reserve the largest GA8 scanline stream (Adam7), before
        * either page allocation. Damaged tiles may consume less work. */
-      if (charge(p, t->png.size) || charge(p, t->png.size) ||
+      if (charge(p, tile->png.size) || charge(p, tile->png.size) ||
           charge(p, 33008) || 65536 > o->maximum_decoded_bytes - p->decoded ||
           charge(p, 16384))
         return snr_fail(e, SNR_ERR_LIMIT, j,
                         "drawing decoded bytes or work limit");
 
       p->decoded += 65536;
-      valid_tiles++;
+      t->valid_tiles++;
     }
   }
+
+  return SNR_OK;
+}
+/* Frame the page on the canvas or the painted extent, size the source and
+ * output bitmaps, and reserve their bytes and the composition and blend work.
+ */
+static snr_status plan_page(const spd_drawing* d, spd_plan* p,
+                            const tile_extent* t, snr_error* e) {
+  const snr_spd_options* o = &p->options;
+  const spd_canvas* c = &d->canvas;
 
   if (o->page == SNR_SPD_CANVAS) {
     if (!c->has_width || !c->has_height || !isfinite(c->width) ||
@@ -337,8 +366,8 @@ static snr_status make_plan(const spd_drawing* d, const snr_spd_options* input,
     p->x = -c->width / 2;
     p->y = -c->height / 2;
   } else {
-    p->page_width = bounds ? right - p->x : 1;
-    p->page_height = bounds ? bottom - p->y : 1;
+    p->page_width = t->bounds ? t->right - p->x : 1;
+    p->page_height = t->bounds ? t->bottom - p->y : 1;
   }
 
   double sw = ceil(p->page_width), sh = ceil(p->page_height);
@@ -384,11 +413,22 @@ static snr_status make_plan(const spd_drawing* d, const snr_spd_options* input,
          by = (size_t)fmin(sh, ceil(128 * p->zoom));
   size_t blend = bx * by;
 
-  if (blend && valid_tiles > (limits->maximum_work - p->work) / blend)
+  if (blend && t->valid_tiles > (limits->maximum_work - p->work) / blend)
     return snr_fail(e, SNR_ERR_LIMIT, 0, "drawing blend work limit");
 
-  p->work += valid_tiles * blend;
+  p->work += t->valid_tiles * blend;
   return SNR_OK;
+}
+/* Validate the drawing and options and compute framing, sizes, work and
+ * decoded bytes; checks every tile against the limits. */
+static snr_status make_plan(const spd_drawing* d, const snr_spd_options* input,
+                            spd_plan* p, snr_error* e) {
+  snr_status s = plan_options(d, input, p, e);
+  tile_extent extent = {0};
+
+  if (!s) s = plan_tiles(d, p, &extent, e);
+
+  return s ? s : plan_page(d, p, &extent, e);
 }
 
 /* Box average premultiplied channels when shrinking; nearest when enlarging. */

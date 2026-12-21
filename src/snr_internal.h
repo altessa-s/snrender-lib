@@ -73,6 +73,9 @@ snr_status snr_plan_make(const sn_notebook* notebook, size_t page,
                          snr_error* error);
 /* Draw the planned page into a new premultiplied bitmap. */
 snr_status snr_compose(const snr_plan* plan, snr_bitmap* out, snr_error* error);
+/* Blend a straight source pixel, channels rgb at coverage a, over the
+ * straight RGBA pixel d with source-over; the composition of every layer. */
+void snr_blend_over(uint8_t d[4], const unsigned rgb[3], unsigned a);
 /* Report whether the options' cancel callback asks to stop. */
 bool snr_cancelled(const snr_options* options);
 /* Send a message to the installed log sink, if any. */

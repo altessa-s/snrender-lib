@@ -219,9 +219,13 @@ static bool colour_font(CTFontRef font) {
   return false;
 }
 /* Draw the page's recognition words as invisible text with Core Text, one
- * line per word, with box geometry fitted to the lines and neighbours. */
+ * line per word, with box geometry fitted to the lines and neighbours. height
+ * is the page height in points; page_width and page_height are the page size
+ * in millimetres. */
 static snr_status recognition_draw(CGContextRef ctx, const sn_page* p,
-                                   double height, const snr_spacing* spacing) {
+                                   double height, double page_width,
+                                   double page_height,
+                                   const snr_spacing* spacing) {
   if (!p->recognition) return SNR_OK;
 
   CTFontRef font = CTFontCreateWithName(CFSTR("Helvetica"), 12, nullptr);
@@ -250,183 +254,134 @@ static snr_status recognition_draw(CGContextRef ctx, const sn_page* p,
   }
 
   snr_status status = SNR_OK;
+  snr_recognition_words words;
+  snr_recognition_word word;
+  snr_recognition_words_begin(&words, p->recognition, page_width, page_height,
+                              spacing);
 
-  for (size_t i = 0; i < p->recognition->element_count; i++) {
-    const sn_element* el = p->recognition->elements + i;
-    snr_text_line text_line = snr_text_line_create(
-        el, p->size.width * height / p->size.height * 25.4 / 72,
-        height * 25.4 / 72);
+  while (snr_recognition_next_word(&words, &word, &status)) {
+    sn_rect r = word.box;
+    snr_text clean = word.text;
+    CFStringRef str = text((sn_string){clean.data, clean.length});
+    free(clean.data);
 
-    for (size_t j = 0; j < el->word_count; j++) {
-      const sn_word* word = el->words + j;
-      sn_rect r = word->box;
+    if (!str) {
+      status = SNR_ERR_OUT_OF_MEMORY;
+      break;
+    }
 
-      if (!snr_box_clip(&r, p->size.width * height / p->size.height * 25.4 / 72,
-                        height * 25.4 / 72))
-        continue;
+    bool dense = clean.length > 32768;
 
-      snr_text_line_box(&text_line, el, j,
-                        p->size.width * height / p->size.height * 25.4 / 72,
-                        height * 25.4 / 72, &r);
-      status = text_line.explicit_lines && text_line.valid
-                   ? SNR_OK
-                   : snr_word_spacing(&r, spacing);
+    if (dense) r = word.clipped;
 
-      if (status) goto done;
+    CTFontRef mono =
+        dense ? CTFontCreateWithName(CFSTR("Courier"), 12, nullptr) : nullptr;
+    CFMutableDictionaryRef word_attrs =
+        dense ? CFDictionaryCreateMutableCopy(nullptr, 0, attrs) : nullptr;
 
-      snr_text clean = snr_recognition_text(word->label);
-
-      if (clean.status) {
-        status = clean.status;
-        goto done;
-      }
-
-      if (clean.length) {
-        char* spaced = realloc(clean.data, clean.length + 2);
-
-        if (!spaced) {
-          free(clean.data);
-          status = SNR_ERR_OUT_OF_MEMORY;
-          goto done;
-        }
-
-        clean.data = spaced;
-        clean.data[clean.length++] = ' ';
-        clean.data[clean.length] = 0;
-      }
-
-      CFStringRef str =
-          clean.length ? text((sn_string){clean.data, clean.length}) : nullptr;
-      free(clean.data);
-
-      if (!str) {
-        if (clean.length) {
-          status = SNR_ERR_OUT_OF_MEMORY;
-          goto done;
-        }
-
-        continue;
-      }
-
-      bool dense = clean.length > 32768;
-
-      if (dense) {
-        r = word->box;
-        snr_box_clip(&r, p->size.width * height / p->size.height * 25.4 / 72,
-                     height * 25.4 / 72);
-      }
-
-      CTFontRef mono =
-          dense ? CTFontCreateWithName(CFSTR("Courier"), 12, nullptr) : nullptr;
-      CFMutableDictionaryRef word_attrs =
-          dense ? CFDictionaryCreateMutableCopy(nullptr, 0, attrs) : nullptr;
-
-      if (dense && (!mono || !word_attrs)) {
-        if (mono) CFRelease(mono);
-        if (word_attrs) CFRelease(word_attrs);
-
-        CFRelease(str);
-        status = SNR_ERR_OUT_OF_MEMORY;
-        goto done;
-      }
-
-      if (dense) CFDictionarySetValue(word_attrs, kCTFontAttributeName, mono);
-
-      CFAttributedStringRef a =
-          CFAttributedStringCreate(nullptr, str, dense ? word_attrs : attrs);
-
-      if (word_attrs) CFRelease(word_attrs);
+    if (dense && (!mono || !word_attrs)) {
       if (mono) CFRelease(mono);
+      if (word_attrs) CFRelease(word_attrs);
 
-      if (!a) {
-        CFRelease(str);
-        status = SNR_ERR_OUT_OF_MEMORY;
-        goto done;
+      CFRelease(str);
+      status = SNR_ERR_OUT_OF_MEMORY;
+      break;
+    }
+
+    if (dense) CFDictionarySetValue(word_attrs, kCTFontAttributeName, mono);
+
+    CFAttributedStringRef a =
+        CFAttributedStringCreate(nullptr, str, dense ? word_attrs : attrs);
+
+    if (word_attrs) CFRelease(word_attrs);
+    if (mono) CFRelease(mono);
+
+    if (!a) {
+      CFRelease(str);
+      status = SNR_ERR_OUT_OF_MEMORY;
+      break;
+    }
+
+    CTLineRef line = CTLineCreateWithAttributedString(a);
+    CFRelease(a);
+
+    if (!line) {
+      CFRelease(str);
+      status = SNR_ERR_OUT_OF_MEMORY;
+      break;
+    }
+
+    CGFloat ascent = 0, descent = 0;
+    double width =
+        CTLineGetTypographicBounds(line, &ascent, &descent, nullptr) -
+        CTLineGetTrailingWhitespaceWidth(line);
+
+    if (width > 0 && ascent + descent > 0) {
+      double factor = 72 / 25.4;
+      double sy = r.height * factor / (ascent + descent);
+      CGContextSaveGState(ctx);
+      CGContextTranslateCTM(ctx, r.x * factor,
+                            height - (r.y + r.height) * factor + descent * sy);
+      /* Dense words retain a nominal monospace advance above Poppler's
+       * tiny-glyph cutoff; explicit positions still fit the stored width.
+       * Raw extraction preserves the text, while geometric readers may
+       * suppress characters as overlapping duplicates. */
+      double sx = dense ? 0.5 : r.width * factor / width;
+      CGContextScaleCTM(ctx, sx, sy);
+      CGContextSetTextMatrix(ctx, CGAffineTransformIdentity);
+      CGContextSetTextPosition(ctx, 0, 0);
+      CGContextSetTextDrawingMode(ctx, kCGTextInvisible);
+      CFArrayRef runs = CTLineGetGlyphRuns(line);
+      bool safe = true;
+
+      for (CFIndex k = 0; k < CFArrayGetCount(runs); k++) {
+        CTRunRef run = CFArrayGetValueAtIndex(runs, k);
+        CTFontRef run_font =
+            CFDictionaryGetValue(CTRunGetAttributes(run), kCTFontAttributeName);
+
+        if (colour_font(run_font)) safe = false;
       }
 
-      CTLineRef line = CTLineCreateWithAttributedString(a);
-      CFRelease(a);
-
-      if (!line) {
-        CFRelease(str);
-        status = SNR_ERR_OUT_OF_MEMORY;
-        goto done;
-      }
-
-      CGFloat ascent = 0, descent = 0;
-      double width =
-          CTLineGetTypographicBounds(line, &ascent, &descent, nullptr) -
-          CTLineGetTrailingWhitespaceWidth(line);
-
-      if (width > 0 && ascent + descent > 0) {
-        double factor = 72 / 25.4;
-        double sy = r.height * factor / (ascent + descent);
-        CGContextSaveGState(ctx);
-        CGContextTranslateCTM(
-            ctx, r.x * factor,
-            height - (r.y + r.height) * factor + descent * sy);
-        /* Dense words retain a nominal monospace advance above Poppler's
-         * tiny-glyph cutoff; explicit positions still fit the stored width.
-         * Raw extraction preserves the text, while geometric readers may
-         * suppress characters as overlapping duplicates. */
-        double sx = dense ? 0.5 : r.width * factor / width;
-        CGContextScaleCTM(ctx, sx, sy);
-        CGContextSetTextMatrix(ctx, CGAffineTransformIdentity);
-        CGContextSetTextPosition(ctx, 0, 0);
-        CGContextSetTextDrawingMode(ctx, kCGTextInvisible);
-        CFArrayRef runs = CTLineGetGlyphRuns(line);
-        bool safe = true;
-
+      if (safe && dense) {
         for (CFIndex k = 0; k < CFArrayGetCount(runs); k++) {
           CTRunRef run = CFArrayGetValueAtIndex(runs, k);
-          CTFontRef run_font = CFDictionaryGetValue(CTRunGetAttributes(run),
-                                                    kCTFontAttributeName);
+          CFIndex count = CTRunGetGlyphCount(run);
+          CGGlyph* glyphs = malloc((size_t)count * sizeof *glyphs);
+          CGPoint* positions = malloc((size_t)count * sizeof *positions);
 
-          if (colour_font(run_font)) safe = false;
-        }
-
-        if (safe && dense) {
-          for (CFIndex k = 0; k < CFArrayGetCount(runs); k++) {
-            CTRunRef run = CFArrayGetValueAtIndex(runs, k);
-            CFIndex count = CTRunGetGlyphCount(run);
-            CGGlyph* glyphs = malloc((size_t)count * sizeof *glyphs);
-            CGPoint* positions = malloc((size_t)count * sizeof *positions);
-
-            if (!glyphs || !positions) {
-              free(glyphs);
-              free(positions);
-              status = SNR_ERR_OUT_OF_MEMORY;
-              break;
-            }
-
-            CTRunGetGlyphs(run, CFRangeMake(0, count), glyphs);
-            CTRunGetPositions(run, CFRangeMake(0, count), positions);
-
-            for (CFIndex q = 0; q < count; q++)
-              positions[q].x *= r.width * factor / width / sx;
-
-            CTFontRef run_font = CFDictionaryGetValue(CTRunGetAttributes(run),
-                                                      kCTFontAttributeName);
-            CTFontDrawGlyphs(run_font, glyphs, positions, (size_t)count, ctx);
+          if (!glyphs || !positions) {
             free(glyphs);
             free(positions);
+            status = SNR_ERR_OUT_OF_MEMORY;
+            break;
           }
 
-        } else if (safe)
-          CTLineDraw(line, ctx);
-        else
-          snr_log(SNR_LOG_DEBUG, "colour recognition word omitted");
-        CGContextRestoreGState(ctx);
-      }
+          CTRunGetGlyphs(run, CFRangeMake(0, count), glyphs);
+          CTRunGetPositions(run, CFRangeMake(0, count), positions);
 
-      CFRelease(line);
-      CFRelease(str);
+          for (CFIndex q = 0; q < count; q++)
+            positions[q].x *= r.width * factor / width / sx;
 
-      if (status) goto done;
+          CTFontRef run_font = CFDictionaryGetValue(CTRunGetAttributes(run),
+                                                    kCTFontAttributeName);
+          CTFontDrawGlyphs(run_font, glyphs, positions, (size_t)count, ctx);
+          free(glyphs);
+          free(positions);
+        }
+
+      } else if (safe)
+        CTLineDraw(line, ctx);
+      else
+        snr_log(SNR_LOG_DEBUG, "colour recognition word omitted");
+      CGContextRestoreGState(ctx);
     }
+
+    CFRelease(line);
+    CFRelease(str);
+
+    if (status) break;
   }
 
-done:
   CFRelease(attrs);
   CFRelease(ligature);
   CFRelease(font);
@@ -436,12 +391,14 @@ done:
  * the index. */
 static snr_status recognition(CGContextRef ctx, const sn_page* p, double height,
                               snr_text_work* work) {
+  double page_width = p->size.width * height / p->size.height * 25.4 / 72;
+  double page_height = height * 25.4 / 72;
   snr_spacing spacing;
-  snr_status s = snr_spacing_create(
-      p->recognition, p->size.width * height / p->size.height * 25.4 / 72,
-      height * 25.4 / 72, work, &spacing);
+  snr_status s = snr_spacing_create(p->recognition, page_width, page_height,
+                                    work, &spacing);
 
-  if (!s) s = recognition_draw(ctx, p, height, &spacing);
+  if (!s)
+    s = recognition_draw(ctx, p, height, page_width, page_height, &spacing);
 
   free(spacing.boxes);
   return s;

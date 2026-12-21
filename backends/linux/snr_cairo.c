@@ -232,171 +232,136 @@ static const char* cluster_end(const char* at, const char* end, bool packed) {
 }
 /* Draw the page's recognition words as invisible text on the PDF page, one
  * text object per source transition, with box geometry fitted to the lines
- * and neighbours. */
+ * and neighbours; width and height are the page size in millimetres. */
 static snr_status recognition_draw(cairo_t* ctx, cairo_font_face_t* face,
                                    text_font* mapping, const sn_page* page,
                                    double width, double height,
                                    const snr_spacing* spacing) {
-  if (!page->recognition) return SNR_OK;
-
   bool alternate = false;
+  snr_recognition_words words;
+  snr_recognition_word word;
+  snr_status walk = SNR_OK;
+  snr_recognition_words_begin(&words, page->recognition, width, height,
+                              spacing);
 
-  for (size_t i = 0; i < page->recognition->element_count; i++) {
-    const sn_element* el = page->recognition->elements + i;
-    snr_text_line text_line =
-        snr_text_line_create(el, width * 25.4 / 72, height * 25.4 / 72);
+  while (snr_recognition_next_word(&words, &word, &walk)) {
+    sn_rect r = word.box;
+    snr_text clean = word.text;
+    bool packed = clean.length > 32768;
+    size_t count = 0;
 
-    for (size_t j = 0; j < el->word_count; j++) {
-      const sn_word* word = el->words + j;
-      sn_rect r = word->box;
+    for (const char* c = clean.data; c < clean.data + clean.length;) {
+      c = cluster_end(c, clean.data + clean.length, packed);
+      count++;
+    }
 
-      if (!snr_box_clip(&r, width * 25.4 / 72, height * 25.4 / 72)) continue;
+    cairo_glyph_t* glyphs = cairo_glyph_allocate((int)count + 2);
+    cairo_text_cluster_t* clusters =
+        cairo_text_cluster_allocate((int)count + 2);
 
-      snr_text_line_box(&text_line, el, j, width * 25.4 / 72,
-                        height * 25.4 / 72, &r);
-      snr_status spaced_status = text_line.explicit_lines && text_line.valid
-                                     ? SNR_OK
-                                     : snr_word_spacing(&r, spacing);
-
-      if (spaced_status) return spaced_status;
-
-      snr_text clean = snr_recognition_text(word->label);
-
-      if (clean.status) return clean.status;
-
-      if (!clean.length) {
-        free(clean.data);
-        continue;
-      }
-
-      char* spaced = realloc(clean.data, clean.length + 3);
-
-      if (!spaced) {
-        free(clean.data);
-        return SNR_ERR_OUT_OF_MEMORY;
-      }
-
-      clean.data = spaced;
-      clean.data[clean.length++] = ' ';
-      clean.data[clean.length] = 0;
-      bool packed = clean.length > 32768;
-      size_t count = 0;
-
-      for (const char* c = clean.data; c < clean.data + clean.length;) {
-        c = cluster_end(c, clean.data + clean.length, packed);
-        count++;
-      }
-
-      cairo_glyph_t* glyphs = cairo_glyph_allocate((int)count + 2);
-      cairo_text_cluster_t* clusters =
-          cairo_text_cluster_allocate((int)count + 2);
-
-      if (!glyphs || !clusters) {
-        cairo_glyph_free(glyphs);
-        cairo_text_cluster_free(clusters);
-        free(clean.data);
-        return SNR_ERR_OUT_OF_MEMORY;
-      }
-
-      /* Reverse only the positions of contiguous RTL scalars. The text and
-       * cluster mapping remain logical, allowing consumers to recover order. */
-      const char* cursor = clean.data;
-
-      for (size_t k = 0; k < count; k++) {
-        const char* next =
-            cluster_end(cursor, clean.data + clean.length, packed);
-        unsigned long id = 0;
-        snr_status status =
-            scalar_glyph(mapping, cursor, (size_t)(next - cursor), &id);
-
-        if (status) {
-          cairo_glyph_free(glyphs);
-          cairo_text_cluster_free(clusters);
-          free(clean.data);
-          return status;
-        }
-
-        glyphs[k] = (cairo_glyph_t){id, (double)k, 0};
-        clusters[k] = (cairo_text_cluster_t){(int)(next - cursor), 1};
-        cursor = next;
-      }
-
-      cursor = clean.data;
-
-      for (size_t k = 0; !packed && k < count;) {
-        gunichar cp = g_utf8_get_char(cursor);
-        const char* end_text =
-            cluster_end(cursor, clean.data + clean.length, packed);
-
-        if (cp < 0x590 || cp > 0x8ff) {
-          k++;
-          cursor = end_text;
-          continue;
-        }
-
-        size_t end = k + 1;
-
-        while (end < count) {
-          cp = g_utf8_get_char(end_text);
-
-          if (cp < 0x590 || cp > 0x8ff) break;
-
-          end_text = cluster_end(end_text, clean.data + clean.length, packed);
-          end++;
-        }
-
-        for (size_t q = k; q < end; q++)
-          glyphs[q].x = (double)(end - 1 - q + k);
-
-        k = end;
-        cursor = end_text;
-      }
-
-      cairo_save(ctx);
-      cairo_translate(ctx, r.x * 72 / 25.4, (r.y + r.height / 2) * 72 / 25.4);
-      bool trailing = glyphs[count - 1].index == 65534 &&
-                      clusters[count - 1].num_bytes == 1;
-
-      cairo_scale(ctx,
-                  r.width / r.height / (double)(count - (trailing ? 1 : 0)), 1);
-      cairo_set_font_face(ctx, face);
-      double size = r.height * 72 / 25.4;
-      cairo_set_font_size(ctx, size);
-
-      for (size_t k = 0; k < count; k++) glyphs[k].x *= size;
-
-      /* A source transition closes the preceding PDF text object so extraction
-       * keeps independently positioned words in their stored order. */
-      alternate = !alternate;
-      double colour = alternate ? 0 : 1;
-      cairo_set_source_rgb(ctx, colour, colour, colour);
-
-      if (!mapping->space_seeded) {
-        /* An initially unmapped spacer enters the CID subset. Its following
-         * U+0020 cluster supplies ToUnicode without creating a Latin subset. */
-        memmove(glyphs + 2, glyphs, count * sizeof *glyphs);
-        memmove(clusters + 2, clusters, count * sizeof *clusters);
-        glyphs[0] = (cairo_glyph_t){65534, -size * 0.2, 0};
-        glyphs[1] = (cairo_glyph_t){65534, -size * 0.1, 0};
-        clusters[0] = (cairo_text_cluster_t){0, 1};
-        clusters[1] = (cairo_text_cluster_t){1, 1};
-        memmove(clean.data + 1, clean.data, clean.length + 1);
-        clean.data[0] = ' ';
-        clean.length++;
-        count += 2;
-        mapping->space_seeded = true;
-      }
-
-      cairo_show_text_glyphs(ctx, clean.data, (int)clean.length, glyphs,
-                             (int)count, clusters, (int)count, 0);
-      cairo_restore(ctx);
+    if (!glyphs || !clusters) {
       cairo_glyph_free(glyphs);
       cairo_text_cluster_free(clusters);
       free(clean.data);
+      return SNR_ERR_OUT_OF_MEMORY;
     }
+
+    /* Reverse only the positions of contiguous RTL scalars. The text and
+     * cluster mapping remain logical, allowing consumers to recover order. */
+    const char* cursor = clean.data;
+
+    for (size_t k = 0; k < count; k++) {
+      const char* next = cluster_end(cursor, clean.data + clean.length, packed);
+      unsigned long id = 0;
+      snr_status status =
+          scalar_glyph(mapping, cursor, (size_t)(next - cursor), &id);
+
+      if (status) {
+        cairo_glyph_free(glyphs);
+        cairo_text_cluster_free(clusters);
+        free(clean.data);
+        return status;
+      }
+
+      glyphs[k] = (cairo_glyph_t){id, (double)k, 0};
+      clusters[k] = (cairo_text_cluster_t){(int)(next - cursor), 1};
+      cursor = next;
+    }
+
+    cursor = clean.data;
+
+    for (size_t k = 0; !packed && k < count;) {
+      gunichar cp = g_utf8_get_char(cursor);
+      const char* end_text =
+          cluster_end(cursor, clean.data + clean.length, packed);
+
+      if (cp < 0x590 || cp > 0x8ff) {
+        k++;
+        cursor = end_text;
+        continue;
+      }
+
+      size_t end = k + 1;
+
+      while (end < count) {
+        cp = g_utf8_get_char(end_text);
+
+        if (cp < 0x590 || cp > 0x8ff) break;
+
+        end_text = cluster_end(end_text, clean.data + clean.length, packed);
+        end++;
+      }
+
+      for (size_t q = k; q < end; q++) glyphs[q].x = (double)(end - 1 - q + k);
+
+      k = end;
+      cursor = end_text;
+    }
+
+    cairo_save(ctx);
+    cairo_translate(ctx, r.x * 72 / 25.4, (r.y + r.height / 2) * 72 / 25.4);
+    bool trailing =
+        glyphs[count - 1].index == 65534 && clusters[count - 1].num_bytes == 1;
+
+    cairo_scale(ctx, r.width / r.height / (double)(count - (trailing ? 1 : 0)),
+                1);
+    cairo_set_font_face(ctx, face);
+    double size = r.height * 72 / 25.4;
+    cairo_set_font_size(ctx, size);
+
+    for (size_t k = 0; k < count; k++) glyphs[k].x *= size;
+
+    /* A source transition closes the preceding PDF text object so extraction
+     * keeps independently positioned words in their stored order. */
+    alternate = !alternate;
+    double colour = alternate ? 0 : 1;
+    cairo_set_source_rgb(ctx, colour, colour, colour);
+
+    if (!mapping->space_seeded) {
+      /* An initially unmapped spacer enters the CID subset. Its following
+       * U+0020 cluster supplies ToUnicode without creating a Latin subset. */
+      memmove(glyphs + 2, glyphs, count * sizeof *glyphs);
+      memmove(clusters + 2, clusters, count * sizeof *clusters);
+      glyphs[0] = (cairo_glyph_t){65534, -size * 0.2, 0};
+      glyphs[1] = (cairo_glyph_t){65534, -size * 0.1, 0};
+      clusters[0] = (cairo_text_cluster_t){0, 1};
+      clusters[1] = (cairo_text_cluster_t){1, 1};
+      memmove(clean.data + 1, clean.data, clean.length + 1);
+      clean.data[0] = ' ';
+      clean.length++;
+      count += 2;
+      mapping->space_seeded = true;
+    }
+
+    cairo_show_text_glyphs(ctx, clean.data, (int)clean.length, glyphs,
+                           (int)count, clusters, (int)count, 0);
+    cairo_restore(ctx);
+    cairo_glyph_free(glyphs);
+    cairo_text_cluster_free(clusters);
+    free(clean.data);
   }
 
-  return SNR_OK;
+  return walk;
 }
 /* Prepare the spacing index and font settings, then draw the page's
  * recognition text; charges the shared text work. */
@@ -405,9 +370,10 @@ static snr_status recognition(cairo_t* ctx, cairo_font_face_t* face,
                               double width, double height,
                               snr_text_work* work) {
   mapping->work = work;
+  double page_width = width * 25.4 / 72, page_height = height * 25.4 / 72;
   snr_spacing spacing;
-  snr_status s = snr_spacing_create(page->recognition, width * 25.4 / 72,
-                                    height * 25.4 / 72, work, &spacing);
+  snr_status s = snr_spacing_create(page->recognition, page_width, page_height,
+                                    work, &spacing);
 
   if (!s) {
     cairo_font_options_t* font_options = cairo_font_options_create();
@@ -416,7 +382,8 @@ static snr_status recognition(cairo_t* ctx, cairo_font_face_t* face,
     cairo_set_font_options(ctx, font_options);
     cairo_font_options_destroy(font_options);
     cairo_push_group(ctx);
-    s = recognition_draw(ctx, face, mapping, page, width, height, &spacing);
+    s = recognition_draw(ctx, face, mapping, page, page_width, page_height,
+                         &spacing);
     cairo_pop_group_to_source(ctx);
     /* The ramp begins beyond the page. A soft mask retains the text in its
      * form while keeping every on-page point transparent under substitution. */
@@ -591,149 +558,156 @@ static snr_status recognition_font(cairo_font_face_t** out) {
   return s;
 }
 
-/* Write pages first..first+count-1 of the notebook as a PDF through the
- * platform renderer. */
-snr_status snr_backend_pdf(const sn_notebook* n, size_t first, size_t count,
-                           const snr_options* o, snr_writer* w, snr_error* e) {
-  snr_writer* sink = w;
-  /* Cairo's default version (1.7 with Cairo 1.18) writes object and xref
-   * streams. Restricting to 1.4 sends Cairo 1.18 through a finish path that
-   * frees its output stream twice after any internal failure, including an
-   * allocation failure, so the version is left at the default. */
-  cairo_surface_t* pdf = cairo_pdf_surface_create_for_stream(put, sink, 1, 1);
-  cairo_t* ctx = cairo_create(pdf);
-  cairo_font_face_t* face = nullptr;
-  text_font* mapping = nullptr;
-  snr_status s = SNR_OK;
-  cairo_pdf_surface_set_metadata(pdf, CAIRO_PDF_METADATA_TITLE,
-                                 o->title ? o->title : "Supernote notebook");
-  cairo_pdf_surface_set_metadata(pdf, CAIRO_PDF_METADATA_CREATOR, "snrender");
-  cairo_pdf_surface_set_metadata(pdf, CAIRO_PDF_METADATA_CREATE_DATE,
-                                 "2000-01-01T00:00:00Z");
-  size_t active_page = first;
-  snr_bitmap previous = {0};
-  cairo_surface_t* previous_image = nullptr;
+/* State carried from page to page while one Cairo PDF document is built. */
+typedef struct pdf_job {
+  /* PDF surface the pages are added to. */
+  cairo_surface_t* pdf;
+  /* Drawing context on the PDF surface. */
+  cairo_t* ctx;
+  /* Recognition face shared by every page, made when a page first needs it. */
+  cairo_font_face_t* face;
+  /* Glyph mapping attached to face, or null while there is no face. */
+  text_font* mapping;
+  /* Last bitmap that got its own image object, kept to spot repeats. */
+  snr_bitmap previous;
+  /* Image surface made from previous, or null before the first page. */
+  cairo_surface_t* previous_image;
+} pdf_job;
 
-  if (o->progress) o->progress(o->progress_context, 0, count);
+/* Paint bitmap b over a width by height point page and take ownership of
+ * it. A sheet equal to the previous one reuses its image object, so the PDF
+ * need not store the same compressed pixels hundreds of times. */
+static snr_status paint_page(pdf_job* j, snr_bitmap* b, double width,
+                             double height) {
+  bool repeated = j->previous_image && j->previous.width == b->width &&
+                  j->previous.height == b->height &&
+                  !memcmp(j->previous.pixels, b->pixels, b->stride * b->height);
+  cairo_surface_t* img =
+      repeated ? cairo_surface_reference(j->previous_image) : surface(b);
 
-  /* Once the sink has failed nobody receives the document; stop adding pages
-   * and let Cairo finish what it already holds. */
-  for (size_t i = first; i < first + count && !s && !sink->status; i++) {
-    active_page = i;
-    snr_plan p;
-    s = snr_plan_make(n, i, o, &p, e);
-
-    if (s) break;
-
-    snr_bitmap b = {0};
-    s = snr_compose(&p, &b, e);
-
-    if (s) break;
-
-    double width = p.page->size.width * p.points_per_pixel,
-           height = p.page->size.height * p.points_per_pixel;
-    cairo_pdf_surface_set_size(pdf, width, height);
-    /* Consecutive blank or duplicated sheets share their image object, so
-     * the PDF need not store the same compressed pixels hundreds of times. */
-    bool repeated = previous_image && previous.width == b.width &&
-                    previous.height == b.height &&
-                    !memcmp(previous.pixels, b.pixels, b.stride * b.height);
-    cairo_surface_t* img =
-        repeated ? cairo_surface_reference(previous_image) : surface(&b);
-
-    if (!img) {
-      snr_bitmap_free(&b);
-      s = SNR_ERR_OUT_OF_MEMORY;
-      break;
-    }
-
-    cairo_save(ctx);
-    cairo_scale(ctx, width / (double)b.width, height / (double)b.height);
-    cairo_set_source_surface(ctx, img, 0, 0);
-    cairo_pattern_set_filter(cairo_get_source(ctx), CAIRO_FILTER_NEAREST);
-    cairo_paint(ctx);
-    cairo_restore(ctx);
-
-    if (!repeated) {
-      if (previous_image) cairo_surface_destroy(previous_image);
-
-      snr_bitmap_free(&previous);
-      previous_image = cairo_surface_reference(img);
-      previous = b;
-      b = (snr_bitmap){0};
-    }
-
-    cairo_surface_destroy(img);
-    snr_bitmap_free(&b);
-    char dest[96];
-    snprintf(dest, sizeof dest, "name='page-%zu' x=0 y=0", i);
-    cairo_tag_begin(ctx, CAIRO_TAG_DEST, dest);
-    cairo_tag_end(ctx, CAIRO_TAG_DEST);
-    snr_text_work work = {p.work + n->title_count + n->link_count,
-                          o->limits.maximum_work, &w->document_work,
-                          o->limits.maximum_document_work};
-
-    if (o->recognition && p.page->recognition &&
-        p.page->recognition->element_count) {
-      /* Build the shared recognition face only when a page needs it. */
-      if (!face) {
-        s = recognition_font(&face);
-
-        if (s) break;
-
-        mapping = cairo_font_face_get_user_data(face, &font_key);
-      }
-
-      s = recognition(ctx, face, mapping, p.page, width, height, &work);
-
-      if (s) break;
-    }
-
-    s = links(ctx, n, &p, first, count);
-
-    if (s) break;
-
-    cairo_show_page(ctx);
-
-    if (sink->status) break;
-
-    if (cairo_status(ctx) != CAIRO_STATUS_SUCCESS) {
-      s = cairo_status(ctx) == CAIRO_STATUS_NO_MEMORY ? SNR_ERR_OUT_OF_MEMORY
-                                                      : SNR_ERR_BACKEND;
-      break;
-    }
-
-    if (o->progress) o->progress(o->progress_context, i - first + 1, count);
+  if (!img) {
+    snr_bitmap_free(b);
+    return SNR_ERR_OUT_OF_MEMORY;
   }
 
-  bool font_limit = mapping && mapping->used == 65533;
+  cairo_save(j->ctx);
+  cairo_scale(j->ctx, width / (double)b->width, height / (double)b->height);
+  cairo_set_source_surface(j->ctx, img, 0, 0);
+  cairo_pattern_set_filter(cairo_get_source(j->ctx), CAIRO_FILTER_NEAREST);
+  cairo_paint(j->ctx);
+  cairo_restore(j->ctx);
 
-  if (previous_image) cairo_surface_destroy(previous_image);
+  if (!repeated) {
+    if (j->previous_image) cairo_surface_destroy(j->previous_image);
 
-  snr_bitmap_free(&previous);
+    snr_bitmap_free(&j->previous);
+    j->previous_image = cairo_surface_reference(img);
+    j->previous = *b;
+    *b = (snr_bitmap){0};
+  }
+
+  cairo_surface_destroy(img);
+  snr_bitmap_free(b);
+  return SNR_OK;
+}
+
+/* Add notebook page i to the document: its raster, its named destination,
+ * its recognition text and its links. Returns SNR_OK without checking Cairo
+ * once the sink has failed, since nobody receives the document then. */
+static snr_status emit_page(pdf_job* j, const sn_notebook* n, size_t i,
+                            size_t first, size_t count, const snr_options* o,
+                            snr_writer* w, snr_error* e) {
+  snr_plan p;
+  snr_status s = snr_plan_make(n, i, o, &p, e);
+
+  if (s) return s;
+
+  snr_bitmap b = {0};
+  s = snr_compose(&p, &b, e);
+
+  if (s) return s;
+
+  double width = p.page->size.width * p.points_per_pixel,
+         height = p.page->size.height * p.points_per_pixel;
+  cairo_pdf_surface_set_size(j->pdf, width, height);
+  s = paint_page(j, &b, width, height);
+
+  if (s) return s;
+
+  char dest[96];
+  snprintf(dest, sizeof dest, "name='page-%zu' x=0 y=0", i);
+  cairo_tag_begin(j->ctx, CAIRO_TAG_DEST, dest);
+  cairo_tag_end(j->ctx, CAIRO_TAG_DEST);
+  snr_text_work work = {p.work + n->title_count + n->link_count,
+                        o->limits.maximum_work, &w->document_work,
+                        o->limits.maximum_document_work};
+
+  if (o->recognition && p.page->recognition &&
+      p.page->recognition->element_count) {
+    /* Build the shared recognition face only when a page needs it. */
+    if (!j->face) {
+      s = recognition_font(&j->face);
+
+      if (s) return s;
+
+      j->mapping = cairo_font_face_get_user_data(j->face, &font_key);
+    }
+
+    s = recognition(j->ctx, j->face, j->mapping, p.page, width, height, &work);
+
+    if (s) return s;
+  }
+
+  s = links(j->ctx, n, &p, first, count);
+
+  if (s) return s;
+
+  cairo_show_page(j->ctx);
+
+  if (w->status) return SNR_OK;
+
+  if (cairo_status(j->ctx) != CAIRO_STATUS_SUCCESS)
+    return cairo_status(j->ctx) == CAIRO_STATUS_NO_MEMORY
+               ? SNR_ERR_OUT_OF_MEMORY
+               : SNR_ERR_BACKEND;
+
+  return SNR_OK;
+}
+
+/* Close the document, release the job and settle the result: s is the
+ * first page failure, if any, and active_page the page it belongs to. */
+static snr_status finish_pdf(pdf_job* j, const sn_notebook* n, size_t first,
+                             size_t count, const snr_options* o,
+                             snr_writer* sink, size_t active_page, snr_status s,
+                             snr_error* e) {
+  bool font_limit = j->mapping && j->mapping->used == 65533;
+
+  if (j->previous_image) cairo_surface_destroy(j->previous_image);
+
+  snr_bitmap_free(&j->previous);
   /* The first failure wins. A sink that failed while pages were still being
    * added failed before, or during, any failure found since; a sink that
    * refuses only the bytes that close the document after an earlier failure
    * leaves that failure as the result. */
   bool sink_first = sink->status != SNR_OK;
 
-  if (!s && !sink_first) outlines(pdf, n, first, count);
+  if (!s && !sink_first) outlines(j->pdf, n, first, count);
 
-  cairo_destroy(ctx);
+  cairo_destroy(j->ctx);
 
-  if (face) cairo_font_face_destroy(face);
+  if (j->face) cairo_font_face_destroy(j->face);
 
-  cairo_surface_finish(pdf);
+  cairo_surface_finish(j->pdf);
   /* Cairo itself has seen every write succeed; the sink is consulted here. */
   bool sink_failed = sink->status && (!s || sink_first);
 
   if (sink_failed) s = sink->status;
-  if (!s && cairo_surface_status(pdf) != CAIRO_STATUS_SUCCESS)
-    s = cairo_surface_status(pdf) == CAIRO_STATUS_NO_MEMORY
+  if (!s && cairo_surface_status(j->pdf) != CAIRO_STATUS_SUCCESS)
+    s = cairo_surface_status(j->pdf) == CAIRO_STATUS_NO_MEMORY
             ? SNR_ERR_OUT_OF_MEMORY
             : SNR_ERR_BACKEND;
 
-  cairo_surface_destroy(pdf);
+  cairo_surface_destroy(j->pdf);
 
   if (!s && snr_cancelled(o)) s = SNR_ERR_CANCELLED;
 
@@ -748,6 +722,42 @@ snr_status snr_backend_pdf(const sn_notebook* n, size_t first, size_t count,
             : "PDF page output failed");
 
   return s;
+}
+
+/* Write pages first..first+count-1 of the notebook as a PDF through the
+ * platform renderer. */
+snr_status snr_backend_pdf(const sn_notebook* n, size_t first, size_t count,
+                           const snr_options* o, snr_writer* w, snr_error* e) {
+  snr_writer* sink = w;
+  pdf_job job = {0};
+  /* Cairo's default version (1.7 with Cairo 1.18) writes object and xref
+   * streams. Restricting to 1.4 sends Cairo 1.18 through a finish path that
+   * frees its output stream twice after any internal failure, including an
+   * allocation failure, so the version is left at the default. */
+  job.pdf = cairo_pdf_surface_create_for_stream(put, sink, 1, 1);
+  job.ctx = cairo_create(job.pdf);
+  snr_status s = SNR_OK;
+  cairo_pdf_surface_set_metadata(job.pdf, CAIRO_PDF_METADATA_TITLE,
+                                 o->title ? o->title : "Supernote notebook");
+  cairo_pdf_surface_set_metadata(job.pdf, CAIRO_PDF_METADATA_CREATOR,
+                                 "snrender");
+  cairo_pdf_surface_set_metadata(job.pdf, CAIRO_PDF_METADATA_CREATE_DATE,
+                                 "2000-01-01T00:00:00Z");
+  size_t active_page = first;
+
+  if (o->progress) o->progress(o->progress_context, 0, count);
+
+  /* Once the sink has failed nobody receives the document; stop adding pages
+   * and let Cairo finish what it already holds. */
+  for (size_t i = first; i < first + count && !s && !sink->status; i++) {
+    active_page = i;
+    s = emit_page(&job, n, i, first, count, o, w, e);
+
+    if (!s && !sink->status && o->progress)
+      o->progress(o->progress_context, i - first + 1, count);
+  }
+
+  return finish_pdf(&job, n, first, count, o, sink, active_page, s, e);
 }
 
 /* One raster page, shared by optional drawing formats. */

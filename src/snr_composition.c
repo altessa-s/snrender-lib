@@ -3,6 +3,75 @@
  * found in the LICENSE file. */
 
 #include "snr_internal.h"
+/* Decode one layer at the page's source size: a RATTA_RLE layer into a gray
+ * and alpha raster through the notebook palette, a PNG or JPEG layer into a
+ * bitmap. Reader failures map to the renderer's statuses; the caller frees
+ * both outputs on success and failure alike. */
+static snr_status layer_pixels(const snr_plan* p, const sn_layer* layer,
+                               sn_raster** raster, snr_bitmap* bitmap) {
+  if (layer->bitmap->encoding == SN_ENCODING_RATTA_RLE) {
+    sn_status rs =
+        sn_bitmap_raster(layer->bitmap, p->source_width, p->source_height,
+                         &p->notebook->palette, raster, nullptr);
+    return rs == SN_OK                  ? SNR_OK
+           : rs == SN_ERR_LIMIT         ? SNR_ERR_LIMIT
+           : rs == SN_ERR_OUT_OF_MEMORY ? SNR_ERR_OUT_OF_MEMORY
+                                        : SNR_ERR_BACKEND;
+  }
+
+  if (layer->bitmap->encoding == SN_ENCODING_PNG ||
+      layer->bitmap->encoding == SN_ENCODING_JPEG)
+    return snr_decode(layer->bitmap, p->options.limits.maximum_decoded_pixels,
+                      &p->options, bitmap);
+
+  return SNR_ERR_UNSUPPORTED;
+}
+/* Blend one straight-channel source pixel of coverage a over the straight
+ * RGBA destination pixel d with source-over. The same quantized destination
+ * coverage is used in numerator and denominator, because independently
+ * truncated products can exceed 255. A transparent source leaves d as it is. */
+void snr_blend_over(uint8_t d[4], const unsigned rgb[3], unsigned a) {
+  if (!a) return;
+
+  unsigned ba = d[3], covered = a + ba * (255 - a) / 255;
+
+  for (size_t c = 0; c < 3; c++)
+    d[c] = (uint8_t)((rgb[c] * a + (unsigned)d[c] * (covered - a)) / covered);
+
+  d[3] = (uint8_t)covered;
+}
+/* Blend a decoded layer, raster or bitmap, over the page's straight RGBA
+ * pixels at source size; a bitmap of another size is sampled by nearest
+ * neighbour. Fails only on cancellation. */
+static snr_status blend_layer(const snr_plan* p, const sn_raster* r,
+                              const snr_bitmap* b, uint8_t* pixels) {
+  for (size_t y = 0; y < p->source_height; y++) {
+    if (snr_cancelled(&p->options)) return SNR_ERR_CANCELLED;
+
+    for (size_t x = 0; x < p->source_width; x++) {
+      size_t i = y * p->source_width + x;
+      unsigned a;
+      unsigned rgb[3];
+
+      if (r) {
+        a = r->alpha[i];
+        rgb[0] = rgb[1] = rgb[2] = r->gray[i];
+      } else {
+        size_t q =
+            ((size_t)((uint64_t)y * b->height / p->source_height)) * b->stride +
+            ((size_t)((uint64_t)x * b->width / p->source_width)) * 4;
+        a = b->pixels[q + 3];
+
+        for (size_t c = 0; c < 3; c++)
+          rgb[c] = a ? (unsigned)b->pixels[q + c] * 255 / a : 255;
+      }
+
+      snr_blend_over(pixels + i * 4, rgb, a);
+    }
+  }
+
+  return SNR_OK;
+}
 /* Compose straight channels before premultiplying. Integer divisions follow
  * the palette's coverage rule so opaque export pixels retain their exact gray.
  */
@@ -35,21 +104,7 @@ static snr_status compose(const snr_plan* p, snr_bitmap* out, snr_error* e,
 
     sn_raster* r = nullptr;
     snr_bitmap b = {0};
-
-    if (layer->bitmap->encoding == SN_ENCODING_RATTA_RLE) {
-      sn_status rs =
-          sn_bitmap_raster(layer->bitmap, p->source_width, p->source_height,
-                           &p->notebook->palette, &r, nullptr);
-      s = rs == SN_OK                  ? SNR_OK
-          : rs == SN_ERR_LIMIT         ? SNR_ERR_LIMIT
-          : rs == SN_ERR_OUT_OF_MEMORY ? SNR_ERR_OUT_OF_MEMORY
-                                       : SNR_ERR_BACKEND;
-    } else if (layer->bitmap->encoding == SN_ENCODING_PNG ||
-               layer->bitmap->encoding == SN_ENCODING_JPEG)
-      s = snr_decode(layer->bitmap, p->options.limits.maximum_decoded_pixels,
-                     &p->options, &b);
-    else
-      s = SNR_ERR_UNSUPPORTED;
+    s = layer_pixels(p, layer, &r, &b);
 
     if (s) {
       sn_raster_free(r);
@@ -64,45 +119,7 @@ static snr_status compose(const snr_plan* p, snr_bitmap* out, snr_error* e,
       break;
     }
 
-    for (size_t y = 0; y < p->source_height; y++) {
-      if (snr_cancelled(&p->options)) {
-        s = SNR_ERR_CANCELLED;
-        break;
-      }
-
-      for (size_t x = 0; x < p->source_width; x++) {
-        size_t i = y * p->source_width + x;
-        unsigned a;
-        unsigned rgb[3];
-
-        if (r) {
-          a = r->alpha[i];
-          rgb[0] = rgb[1] = rgb[2] = r->gray[i];
-        } else {
-          size_t q =
-              ((size_t)((uint64_t)y * b.height / p->source_height)) * b.stride +
-              ((size_t)((uint64_t)x * b.width / p->source_width)) * 4;
-          a = b.pixels[q + 3];
-
-          for (size_t c = 0; c < 3; c++)
-            rgb[c] = a ? (unsigned)b.pixels[q + c] * 255 / a : 255;
-        }
-
-        uint8_t* d = pixels + i * 4;
-        /* Use the same quantized destination coverage in numerator and
-         * denominator: independently truncated products can exceed 255. */
-        unsigned ba = d[3], covered = a + ba * (255 - a) / 255;
-
-        if (a) {
-          for (size_t c = 0; c < 3; c++)
-            d[c] = (uint8_t)((rgb[c] * a + (unsigned)d[c] * (covered - a)) /
-                             covered);
-
-          d[3] = (uint8_t)covered;
-        }
-      }
-    }
-
+    s = blend_layer(p, r, &b, pixels);
     sn_raster_free(r);
     snr_bitmap_free(&b);
 
