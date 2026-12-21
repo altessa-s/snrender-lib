@@ -8,7 +8,6 @@ import subprocess
 import sys
 import tempfile
 import os
-import time
 import xml.etree.ElementTree as ET
 
 tool, ppm, fixtures, recognition, structure, hostile, cases, cairo, fonts, density = sys.argv[1:]
@@ -120,9 +119,15 @@ with tempfile.TemporaryDirectory(prefix="pdf-text-", dir=os.getcwd()) as directo
             assert all(any(c == wanted for c in cursor) for wanted in geometric[0])
             print(f"Dense word: raw {length} exact bytes; default {len(geometric[0])} bytes, ordered subsequence")
     if cairo == "ON":
-        time.sleep(1.1)
-        subprocess.run([cases, "scripts", str(root / "deterministic.pdf")], check=True)
+        # Cairo 1.18 ignores SOURCE_DATE_EPOCH: it dates every PDF from
+        # time(NULL) in local time, and the backend replaces that date with
+        # a fixed one. Two runs in time zones five hours apart would
+        # disagree in /CreationDate if any clock value leaked through, with
+        # no need to wait for the clock to move.
+        for name, zone in (("deterministic.pdf", "UTC0"), ("deterministic-east.pdf", "XYZ-5")):
+            subprocess.run([cases, "scripts", str(root / name)], check=True, env={**os.environ, "TZ": zone})
         assert (root / "scripts.pdf").read_bytes() == (root / "deterministic.pdf").read_bytes()
+        assert (root / "deterministic.pdf").read_bytes() == (root / "deterministic-east.pdf").read_bytes()
         print("Separate Cairo runs produced byte-identical PDFs")
     narrow = subprocess.check_output([tool, "-raw", str(root / "narrow.pdf"), "-"], text=True)
     assert narrow.split() == ["a"], narrow
