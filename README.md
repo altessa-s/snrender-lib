@@ -17,7 +17,7 @@ outlines, internal and web links, and an invisible searchable recognition layer.
 Keywords and document highlights are not emitted as PDF annotations.
 
 A `.mark` renders its own pages over transparency through the original APIs.
-The source-overlay APIs added in 0.2.0 accept a PDF and register those sheets
+The source-overlay APIs accept a PDF and register those sheets
 to its pages. EPUB reflow is unsupported; see Annotated source PDFs below.
 
 ## Build and install
@@ -217,8 +217,7 @@ and `fuzz_pdf_replay_*` tests replay every fixture and seed through the targets
 without libFuzzer. `SNRENDER_REQUIRE_PDF_TESTS=ON` makes a missing pypdf or Poppler
 tool a configuration error instead of a skipped test. CI covers macOS,
 Linux and Windows, shared/static builds, sanitizers, exports and consumers.
-CI action tags follow rmrender-lib's workflow convention. A GCC 15 build and test job
-gates each release, matching that project's C23 release container.
+A GCC 15 build and test job gates each release.
 
 ## Bindings
 
@@ -376,7 +375,7 @@ mask whose opacity is zero throughout the page. Removing either the embedded fon
 or the mask alone leaves the raster unchanged. If a consumer ignores both the
 embedded font and the mask, substituted text can become visible.
 
-## Annotated source PDFs (0.2.0)
+## Annotated source PDFs
 
 `snrender annotation.mark annotated.pdf --source-pdf original.pdf` retains every
 source page and adds the mark ink. Supply a one-based page argument for one
@@ -458,7 +457,7 @@ PDF rasterization occurs within the platform reader; cancellation is checked
 before and after that synchronous step and during annotation rows.
 
 Apple uses CoreGraphics without PDFium. Cairo overlays require the optional
-`SNRENDER_ENABLE_PDFIUM=ON` and an explicit `PDFium_ROOT`. With it off, all new
+`SNRENDER_ENABLE_PDFIUM=ON` and an explicit `PDFium_ROOT`. With it off, all overlay
 rendering calls report `SNR_ERR_UNSUPPORTED`; the annotation query remains
 available. No download happens at configuration time. The checksum-pinned
 `scripts/fetch-pdfium.py` fetches the SDK used in CI. PDFium has a BSD-style
@@ -469,7 +468,7 @@ is adapted from the MIT-licensed rmrender-lib source and uses zlib.
 
 `SNRENDER_REQUIRE_OVERLAY_TESTS=ON` makes missing overlay test dependencies a
 configuration error. The tests use synthetic sources and Poppler/pypdf to check
-geometry and preservation. Owner-authorized mark samples are distributed; the source books are not. Real device crop/zoom and EPUB layout remain unverified.
+geometry and preservation. Owner-contributed mark samples are distributed; the source books are not. Device crop/zoom and EPUB layout are unverified.
 
 `snr_pdf_page_text` extracts a highlight's rectangle union from source PDF
 bytes without a notebook. Pass `highlight.document_rects` and
@@ -519,7 +518,7 @@ parsing and scanning, outside the PDFium/host lock. PDFium copies bounded
 scalar/box snapshots under the lock and then hit-tests them after unlock.
 Native PDF engine loading is synchronous and cannot be
 interrupted or fully metered. Empty unions and selections succeed with an empty
-NUL-terminated string. Existing options and ABI prefixes are unchanged.
+NUL-terminated string.
 
 The fetched SDK also has an MIT-licensed packaging layer: retain its top-level
 `LICENSE` and complete `licenses/` directory, including `licenses/pdfium.txt`.
@@ -587,10 +586,10 @@ opt-in; the default OFF never searches for or fetches SNSpd. Resolution uses
 `SNRENDER_SPD_SOURCE`, installed `find_package(SNSpd 1.0)`, sibling
 `../snspd-lib`, then FetchContent pinned to `SNR_SPD_COMMIT`. CMake warns if
 a source checkout differs from the pin or an installed package cannot be
-verified against it. The eight new
+verified against it. The eight SPD
 functions remain exported in disabled builds and return `SNR_ERR_UNSUPPORTED`.
 Static installed consumers need the SNSpd package; pkg-config records it in
-`Requires.private`. No new image decoder is required.
+`Requires.private`.
 
 ```c
 #include <snspd/snspd.h>
@@ -613,11 +612,10 @@ Outputs change only on success; errors change only on failure. Callbacks and
 output failure rules match the notebook API. Parsing is the caller's separate
 operation; rendering cancellation cannot interrupt `spd_open`.
 
-SNSpd's corrected column-major tile coordinates are used directly:
+SNSpd's column-major tile coordinates are used directly:
 `tid = tx*4096 + ty`, with 64-bit `tx` horizontal and 32-bit `ty` vertical.
 The default page is `SNR_SPD_PAINTED_BOUNDS`: the union of the stored tiles,
-moved to the top left. It is the framing Atelier's embedded thumbnail uses
-(correlation 0.98 against the thumbnail of the one real export). The
+moved to the top left. It is the framing Atelier's embedded thumbnail uses. The
 `SNR_SPD_CANVAS` page is `surface.width × surface.height`, centred
 on the saved viewport point. A tile's canvas origin is
 `((tx*128-vp.x)*vp.scale + surface.width/2,
@@ -627,14 +625,10 @@ stays fixed. Fractional viewport points are supported; missing coordinates and
 scale mean zero and one. Tile pixels use nearest-neighbour sampling at page
 pixel centres, and tiles outside the canvas are clipped.
 
-**Centre is inferred from one real export, not established format semantics.**
-With the corrected axes, all 143 stored tiles in that sample fit inside a
-1920×2560 canvas centred on its saved viewport point; only 29 overlap a canvas
-anchored at that point's top-left. This makes centre more plausible for that
-sample. Transparent/off-page tiles and independent thumbnail fitting remain
-possible; additional independent exports are needed to confirm page anchoring
-and viewport scale semantics. The reader's geometry helpers subtract the
-viewport point without applying scale or a half-page offset. See SNSpd's
+Canvas centring on the saved viewport point is inferred from a single export,
+not established format semantics; page anchoring and viewport scale semantics
+are unconfirmed. The reader's geometry helpers subtract the viewport point
+without applying scale or a half-page offset. See SNSpd's
 [format evidence](https://github.com/altessa-s/snspd-lib/blob/v1.0.2/docs/format.md#tile-grid).
 
 `SNR_SPD_PAINTED_BOUNDS` instead exports the union of selected stored tile
@@ -643,14 +637,13 @@ left; an empty union produces a 1×1 page. Bounds include viewport scale and
 allow missing canvas dimensions. Dimensions or coordinates outside supported
 precision return `SNR_ERR_LIMIT`.
 
-Layers composite **in file order**, source-over on white by default. PNG gray
+Layers composite in file order, source-over on white by default. PNG gray
 and alpha are decoded through ImageIO on Apple and the existing GdkPixbuf PNG
 path on Cairo. Alpha is coverage; gray is ink luminance. Use
 `render.has_background=true` and `render.background=(snr_color){1,1,1,0}` for
 transparency. `include_reference_layer=false` omits id 9999. It defaults true:
-the available layer fields 3/4 have no established hidden/reference semantics,
-and the sample's Reference Layer has neither field and no tiles. No unknown
-visibility bits are guessed.
+layer fields 3/4 have no established hidden/reference semantics, and no
+unknown visibility bits are guessed.
 
 PNG output dimensions are `ceil(page dimensions * render.scale)`. Nonzero
 `dpi` overrides that scale with `dpi/canvas.ppi`; missing ppi defaults to 300.
@@ -695,8 +688,7 @@ Cancellation is checked before planning, per layer/tile/page row and during
 resampling/base64 conversion, and before/after encoding; opaque encoding and
 a single bounded tile decode run synchronously.
 
-`tests/generate_spd.py` creates only synthetic SQLite/gray-alpha PNG fixtures;
-no reader build-tree assets or private drawings enter the repository. Tests
+`tests/generate_spd.py` creates only synthetic SQLite/gray-alpha PNG fixtures. Tests
 check known pixels, clipping, fractional viewport/scale, 64-bit tile columns,
 layer order, reference exclusion, backgrounds, malformed/huge tiles, limits,
 cancellation, output failures, PDF points/orientation and SVG embedding.

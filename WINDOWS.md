@@ -52,6 +52,5 @@ the object editor, not PDFium, and is unaffected by this concurrency constraint.
 Shared consumers do not need PDFium at CMake configure time, but must supply
 its runtime library. Static consumers also need `PDFium_ROOT` at configure time.
 Put the SDK's `bin` directory containing `pdfium.dll` on `PATH` at runtime.
-The fetched Windows import library has not been linked locally under MSYS2
-UCRT64 GCC. The Windows CI job is the required proof: PDFium discovery, linking
-and overlay tests are required and must fail if the SDK cannot be linked.
+The Windows CI job requires PDFium discovery, linking and overlay tests, and
+fails if the SDK cannot be linked.

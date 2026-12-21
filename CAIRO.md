@@ -13,9 +13,9 @@ cmake --build build/cairo --target all check
 
 Generated PDFs use Cairo's default version (PDF 1.7 with Cairo 1.18), whose
 object and cross-reference streams compress most objects, and stream directly,
-including with recognition. Restricting Cairo 1.18 to PDF 1.4 made it free its
-output stream twice when finishing after an internal failure. The structure
-tests read objects through pypdf.
+including with recognition. Do not restrict the PDF version: Cairo 1.18 restricted
+to PDF 1.4 frees its output stream twice when finishing after an internal failure.
+The structure tests read objects through pypdf.
 Cairo's text-cluster API maps scalar glyphs into one document-scoped FreeType
 face. Words exceeding 32,768 bytes use chunks of at most 32 UTF-8 bytes. This retains extraction without painting any recognised glyph,
 including emoji, and requires no PDF post-processing. Fractional link quads
@@ -66,4 +66,4 @@ its runtime library. Static consumers also need `PDFium_ROOT` at configure time.
 On Linux set `LD_LIBRARY_PATH` to the PDFium library directory; on Windows
 put `pdfium.dll` on `PATH`; macOS Cairo builds use `DYLD_LIBRARY_PATH`.
 Sheet placement uses contain-fit of the displayed rotated CropBox, centred on
-both axes. The source-book evidence covers portrait uncropped reading only.
+both axes.
