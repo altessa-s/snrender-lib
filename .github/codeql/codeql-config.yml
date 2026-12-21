@@ -1,0 +1,21 @@
+# Copyright 2026 ALTESSA SOLUTIONS INC.
+# Use of this source code is governed by an MIT-style license that can be
+# found in the LICENSE file.
+
+# What the CodeQL job fails on: the security queries, and none of the quality
+# ones.
+name: snrender CodeQL
+queries:
+  - uses: security-extended
+query-filters:
+  # The analysed build holds the library and the `snrender` tool only; the
+  # tests are EXCLUDE_FROM_ALL and are not built. The tool opens the files
+  # named on its command line, which is what it is for. The library itself
+  # takes bytes and writes to buffers or caller callbacks, so the rule has
+  # nothing else to find here.
+  - exclude:
+      id: cpp/path-injection
+  # The tool creates its output with fopen, so the file mode follows the
+  # user's umask as for any command-line tool.
+  - exclude:
+      id: cpp/world-writable-file-creation
