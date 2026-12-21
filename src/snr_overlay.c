@@ -130,12 +130,17 @@ static const sn_page* sheet(const sn_notebook* n, size_t page, size_t* index) {
 
   return nullptr;
 }
-/* Validate the mark, source PDF and options, read the source page geometry
- * and check every page and annotation against the limits; counts omissions
- * in the optional result. */
-static snr_status prepare(const sn_notebook* n, const uint8_t* pdf, size_t size,
-                          const snr_overlay_options* given, bool preview,
-                          overlay_plan* p, snr_error* e) {
+/* True when a mark sheet size is finite and positive on both axes. */
+static bool sheet_valid(sn_size sz) {
+  return isfinite(sz.width) && isfinite(sz.height) && sz.width > 0 &&
+         sz.height > 0;
+}
+/* Validate the mark, source PDF and options, copy the options into the plan
+ * with defaults applied, clear the optional result and set the reader's
+ * limits. */
+static snr_status check_args(const sn_notebook* n, const uint8_t* pdf,
+                             size_t size, const snr_overlay_options* given,
+                             overlay_plan* p, snr_error* e) {
   if (!n || n->kind != SN_KIND_MARK || !pdf || !size ||
       (n->page_count && !n->pages) || (n->highlight_count && !n->highlights))
     return snr_fail(e, SNR_ERR_INVALID_ARGUMENT, 0,
@@ -195,35 +200,25 @@ static snr_status prepare(const sn_notebook* n, const uint8_t* pdf, size_t size,
                            .remaining = &p->remaining,
                            .cancel = o->cancel,
                            .context = o->cancel_context};
-  size_t signatures = 0;
-  s = spe_pdf_pages(pdf, size, &p->limits, &p->pages, &p->count, &signatures,
-                    e);
+  return SNR_OK;
+}
+/* Check every source page's dimensions and charge its pixels against the
+ * pixel and work limits; the first failing page stops the scan. */
+static snr_status check_pages(const sn_notebook* n, const overlay_plan* p,
+                              uint64_t* work, snr_error* e) {
+  const snr_options* o = &p->options.render;
 
-  if (s) return s;
-  if (!p->count)
-    return snr_fail(e, SNR_ERR_INVALID_ARGUMENT, 0, "source PDF has no pages");
-  if (result) result->signature_fields = signatures;
-  if (signatures)
-    snr_log(SNR_LOG_WARNING,
-            "source PDF has signature fields: full export appends changes "
-            "after signing; page-range export rewrites and drops signatures");
-
-  uint64_t work = 0;
-
-  for (size_t i = 0; !s && i < p->count; i++) {
+  for (size_t i = 0; i < p->count; i++) {
     const spe_pdf_page_geometry* g = &p->pages[i];
 
-    if (snr_cancelled(o)) {
-      s = snr_fail(e, SNR_ERR_CANCELLED, i, "PDF overlay cancelled");
-      break;
-    }
-
+    if (snr_cancelled(o))
+      return snr_fail(e, SNR_ERR_CANCELLED, i, "PDF overlay cancelled");
     if (!g->has_media || !isfinite(g->media.width) ||
         !isfinite(g->media.height) || g->media.width <= 0 ||
         g->media.height <= 0 || g->media.width > 14400 ||
         g->media.height > 14400 || !isfinite(g->crop.width) ||
         !isfinite(g->crop.height) || g->crop.width <= 0 || g->crop.height <= 0)
-      s = snr_fail(e, SNR_ERR_LIMIT, i, "source PDF page dimension limit");
+      return snr_fail(e, SNR_ERR_LIMIT, i, "source PDF page dimension limit");
 
     double w, h;
     display(g, &w, &h);
@@ -232,28 +227,36 @@ static snr_status prepare(const sn_notebook* n, const uint8_t* pdf, size_t size,
     if (pixels > (double)o->limits.maximum_pixels ||
         pixels > (double)o->limits.maximum_work ||
         pixels > (double)(SIZE_MAX / 4))
-      s = snr_fail(e, SNR_ERR_LIMIT, i, "source PDF pixel or work limit");
+      return snr_fail(e, SNR_ERR_LIMIT, i, "source PDF pixel or work limit");
 
-    if (!s) {
-      uint64_t charge = (uint64_t)pixels + n->page_count + n->highlight_count;
+    uint64_t charge = (uint64_t)pixels + n->page_count + n->highlight_count;
 
-      if (charge > p->remaining - work)
-        s = snr_fail(e, SNR_ERR_LIMIT, i, "document work limit");
-      else
-        work += charge;
-    }
+    if (charge > p->remaining - *work)
+      return snr_fail(e, SNR_ERR_LIMIT, i, "document work limit");
+
+    *work += charge;
   }
+
+  return SNR_OK;
+}
+/* Plan every mark sheet's ink against its source page and charge the plan's
+ * work. A sheet outside the source PDF fails in strict mode and is dropped
+ * with a warning and a count otherwise. */
+static snr_status check_marks(const sn_notebook* n, const overlay_plan* p,
+                              bool preview, uint64_t* work, snr_error* e) {
+  const snr_options* o = &p->options.render;
+  snr_overlay_result* result = p->options.result;
+  snr_status s = SNR_OK;
 
   for (size_t i = 0; !s && i < n->page_count; i++) {
     const sn_page* page = &n->pages[i];
 
     if (page->number <= 0 || (uint64_t)page->number > p->count) {
-      if (p->options.strict)
+      if (p->options.strict) {
         s = snr_fail(e, SNR_ERR_INVALID_ARGUMENT,
                      page->number > 0 ? (size_t)page->number - 1 : 0,
                      "mark page outside source PDF");
-
-      if (!p->options.strict) {
+      } else {
         warning(page->number > 0 ? (size_t)page->number : 0,
                 "sheet dropped outside source PDF", -1);
 
@@ -269,22 +272,35 @@ static snr_status prepare(const sn_notebook* n, const uint8_t* pdf, size_t size,
     s = snr_image_plan(n, i, &options, &ink, e);
 
     if (s && e) e->index = (size_t)page->number - 1;
-    if (!s && ink.work > p->remaining - work)
+    if (!s && ink.work > p->remaining - *work)
       s = snr_fail(e, SNR_ERR_LIMIT, (size_t)page->number - 1,
                    "document work limit");
-    if (!s) work += ink.work;
+    if (!s) *work += ink.work;
   }
 
-  /* Pages checked by pairs are counted once each, from a sorted list of the
-   * pages whose highlights carried pairs. */
-  size_t agreeing = 0, paired_count = 0;
-  double worst_all = 0;
-  int64_t* paired_pages = n->highlight_count
-                              ? calloc(n->highlight_count, sizeof *paired_pages)
-                              : nullptr;
-
-  if (n->highlight_count && !paired_pages && !s)
-    s = snr_fail(e, SNR_ERR_OUT_OF_MEMORY, 0, "overlay allocation failed");
+  return s;
+}
+/* What the highlight scan learned about rectangle pairs, for the summary. */
+typedef struct {
+  /* Paired rectangles whose residual is within three sheet pixels. */
+  size_t agreeing;
+  /* One-based page numbers of highlights that carried pairs, one entry per
+   * such highlight; owned, null when the mark has no highlights. */
+  int64_t* paired_pages;
+  /* Number of entries in paired_pages. */
+  size_t paired_count;
+  /* Largest residual over every paired highlight. */
+  double worst;
+} pair_tally;
+/* Check every highlight's rectangle counts and compare each mark rectangle
+ * with its document rectangle, filling the tally. A highlight outside the
+ * source PDF, or one whose pairs disagree, fails in strict mode and is only
+ * reported otherwise. */
+static snr_status check_highlights(const sn_notebook* n, const overlay_plan* p,
+                                   pair_tally* t, snr_error* e) {
+  const snr_options* o = &p->options.render;
+  snr_overlay_result* result = p->options.result;
+  snr_status s = SNR_OK;
 
   for (size_t i = 0; !s && i < n->highlight_count; i++) {
     const sn_highlight* h = &n->highlights[i];
@@ -292,20 +308,17 @@ static snr_status prepare(const sn_notebook* n, const uint8_t* pdf, size_t size,
     if (h->rect_count > o->limits.maximum_work ||
         h->document_rect_count > o->limits.maximum_work ||
         (h->rect_count && !h->rects) ||
-        (h->document_rect_count && !h->document_rects)) {
-      s = snr_fail(e, SNR_ERR_LIMIT,
-                   h->page_number > 0 ? (size_t)h->page_number - 1 : 0,
-                   "highlight rectangle limit");
-      break;
-    }
+        (h->document_rect_count && !h->document_rects))
+      return snr_fail(e, SNR_ERR_LIMIT,
+                      h->page_number > 0 ? (size_t)h->page_number - 1 : 0,
+                      "highlight rectangle limit");
 
     if (h->page_number <= 0 || (uint64_t)h->page_number > p->count) {
-      if (p->options.strict)
+      if (p->options.strict) {
         s = snr_fail(e, SNR_ERR_INVALID_ARGUMENT,
                      h->page_number > 0 ? (size_t)h->page_number - 1 : 0,
                      "highlight page outside source PDF");
-
-      if (!p->options.strict) {
+      } else {
         warning(h->page_number > 0 ? (size_t)h->page_number : 0,
                 "highlight dropped outside source PDF", -1);
 
@@ -343,13 +356,13 @@ static snr_status prepare(const sn_notebook* n, const uint8_t* pdf, size_t size,
 
       worst = fmax(worst, residual);
 
-      if (residual <= 3) agreeing++;
+      if (residual <= 3) t->agreeing++;
     }
 
     if (paired) {
       size_t page = (size_t)h->page_number;
-      paired_pages[paired_count++] = h->page_number;
-      worst_all = fmax(worst_all, worst);
+      t->paired_pages[t->paired_count++] = h->page_number;
+      t->worst = fmax(t->worst, worst);
 
       if (worst > 3) {
         if (p->options.strict)
@@ -361,16 +374,29 @@ static snr_status prepare(const sn_notebook* n, const uint8_t* pdf, size_t size,
     }
   }
 
+  return s;
+}
+/* Count the distinct pages checked by pairs, release the tally's page list,
+ * fill the optional result and, when the checks so far passed, warn about a
+ * mark that seems to belong to another PDF. Runs on failure too, so the
+ * result always describes what was examined. */
+static void summarize(const sn_notebook* n, const overlay_plan* p,
+                      pair_tally* t, snr_status s) {
+  snr_overlay_result* result = p->options.result;
   size_t checked = 0;
 
-  if (paired_count) {
-    qsort(paired_pages, paired_count, sizeof *paired_pages, page_order);
+  /* Pages checked by pairs are counted once each, from a sorted list of the
+   * pages whose highlights carried pairs. */
+  if (t->paired_count) {
+    qsort(t->paired_pages, t->paired_count, sizeof *t->paired_pages,
+          page_order);
 
-    for (size_t i = 0; i < paired_count; i++)
-      checked += !i || paired_pages[i] != paired_pages[i - 1];
+    for (size_t i = 0; i < t->paired_count; i++)
+      checked += !i || t->paired_pages[i] != t->paired_pages[i - 1];
   }
 
-  free(paired_pages);
+  free(t->paired_pages);
+  t->paired_pages = nullptr;
   bool annotations = n->page_count || n->highlight_count, any = false;
 
   for (size_t i = 0; i < n->page_count; i++)
@@ -381,9 +407,9 @@ static snr_status prepare(const sn_notebook* n, const uint8_t* pdf, size_t size,
            (uint64_t)n->highlights[i].page_number <= p->count;
 
   if (result) {
-    result->worst_paired_residual = worst_all;
+    result->worst_paired_residual = t->worst;
     result->pages_checked_by_pairs = checked;
-    result->no_pairs_agree = checked && !agreeing;
+    result->no_pairs_agree = checked && !t->agreeing;
     result->all_annotations_dropped = annotations && !any;
   }
 
@@ -396,21 +422,26 @@ static snr_status prepare(const sn_notebook* n, const uint8_t* pdf, size_t size,
             "all annotations dropped: the mark refers only to pages the "
             "source PDF lacks",
             -1);
-  else if (!s && checked && !agreeing)
+  else if (!s && checked && !t->agreeing)
     warning(0, "no paired highlight rectangle agrees with the source PDF",
-            worst_all);
+            t->worst);
+}
+/* Charge the overlay pixels of every source page that carries a sheet or
+ * highlight rectangles, at preview or sheet density, against the pixel and
+ * work limits. */
+static snr_status charge_pages(const sn_notebook* n, const overlay_plan* p,
+                               bool preview, uint64_t* work, snr_error* e) {
+  const snr_options* o = &p->options.render;
 
-  for (size_t i = 0; !s && i < p->count; i++) {
+  for (size_t i = 0; i < p->count; i++) {
     size_t index = 0;
     const sn_page* pg = sheet(n, i, &index);
     size_t rects = 0;
 
     for (size_t j = 0; j < n->highlight_count; j++) {
       if (n->highlights[j].page_number == (int64_t)i + 1) {
-        if (n->highlights[j].rect_count > SIZE_MAX - rects) {
-          s = snr_fail(e, SNR_ERR_LIMIT, i, "highlight work limit");
-          break;
-        }
+        if (n->highlights[j].rect_count > SIZE_MAX - rects)
+          return snr_fail(e, SNR_ERR_LIMIT, i, "highlight work limit");
 
         rects += n->highlights[j].rect_count;
       }
@@ -422,12 +453,9 @@ static snr_status prepare(const sn_notebook* n, const uint8_t* pdf, size_t size,
     display(&p->pages[i], &width, &height);
     sn_size sz = pg ? pg->size : n->sheet;
 
-    if (!isfinite(sz.width) || !isfinite(sz.height) || sz.width <= 0 ||
-        sz.height <= 0) {
-      s = snr_fail(e, SNR_ERR_INVALID_ARGUMENT, i,
-                   "invalid mark sheet dimensions");
-      break;
-    }
+    if (!sheet_valid(sz))
+      return snr_fail(e, SNR_ERR_INVALID_ARGUMENT, i,
+                      "invalid mark sheet dimensions");
 
     /* A preview's ink layer has the preview's own size; an exported layer
      * keeps sheet density. */
@@ -441,12 +469,57 @@ static snr_status prepare(const sn_notebook* n, const uint8_t* pdf, size_t size,
     if (!isfinite(charge) || charge >= (double)UINT64_MAX ||
         pixels > (double)o->limits.maximum_pixels ||
         charge > (double)o->limits.maximum_work ||
-        charge > (double)(p->remaining - work))
-      s = snr_fail(e, SNR_ERR_LIMIT, i, "overlay pixel or work limit");
-    else
-      work += (uint64_t)charge;
+        charge > (double)(p->remaining - *work))
+      return snr_fail(e, SNR_ERR_LIMIT, i, "overlay pixel or work limit");
+
+    *work += (uint64_t)charge;
   }
 
+  return SNR_OK;
+}
+/* Validate the mark, source PDF and options, read the source page geometry
+ * and check every page and annotation against the limits; counts omissions
+ * in the optional result. */
+static snr_status prepare(const sn_notebook* n, const uint8_t* pdf, size_t size,
+                          const snr_overlay_options* given, bool preview,
+                          overlay_plan* p, snr_error* e) {
+  snr_status s = check_args(n, pdf, size, given, p, e);
+
+  if (s) return s;
+
+  snr_overlay_result* result = p->options.result;
+  size_t signatures = 0;
+  s = spe_pdf_pages(pdf, size, &p->limits, &p->pages, &p->count, &signatures,
+                    e);
+
+  if (s) return s;
+  if (!p->count)
+    return snr_fail(e, SNR_ERR_INVALID_ARGUMENT, 0, "source PDF has no pages");
+  if (result) result->signature_fields = signatures;
+  if (signatures)
+    snr_log(SNR_LOG_WARNING,
+            "source PDF has signature fields: full export appends changes "
+            "after signing; page-range export rewrites and drops signatures");
+
+  uint64_t work = 0;
+  s = check_pages(n, p, &work, e);
+
+  if (!s) s = check_marks(n, p, preview, &work, e);
+
+  pair_tally tally = {0};
+
+  if (n->highlight_count) {
+    tally.paired_pages = calloc(n->highlight_count, sizeof *tally.paired_pages);
+
+    if (!tally.paired_pages && !s)
+      s = snr_fail(e, SNR_ERR_OUT_OF_MEMORY, 0, "overlay allocation failed");
+  }
+
+  if (!s) s = check_highlights(n, p, &tally, e);
+
+  summarize(n, p, &tally, s);
+
+  if (!s) s = charge_pages(n, p, preview, &work, e);
   if (!s) p->remaining -= work;
 
   if (s) {
@@ -466,8 +539,7 @@ static snr_status ink_bitmap(const sn_notebook* n, size_t page,
   const sn_page* pg = sheet(n, page, &index);
   sn_size sz = pg ? pg->size : n->sheet;
 
-  if (!isfinite(sz.width) || !isfinite(sz.height) || sz.width <= 0 ||
-      sz.height <= 0)
+  if (!sheet_valid(sz))
     return snr_fail(e, SNR_ERR_INVALID_ARGUMENT, page,
                     "invalid mark sheet dimensions");
 
