@@ -15,14 +15,9 @@
 /* Raw RGBA bytes of the rendered patterns, for comparison with another
  * backend. */
 static FILE* parity;
-/* Abort with file, line and expression when a condition fails. */
-#define CHECK(x)                                              \
-  do {                                                        \
-    if (!(x)) {                                               \
-      fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #x); \
-      abort();                                                \
-    }                                                         \
-  } while (0)
+/* A failed CHECK aborts, so sanitizers and debuggers stop at the failure. */
+#define SNR_TEST_ON_FAILURE abort()
+#include "snr_test.h"
 
 /* Growable byte buffer. */
 typedef struct {
@@ -818,5 +813,5 @@ int main(int argc, char** argv) {
   free(ok.d);
   CHECK(!fclose(parity));
   printf("failures: %d\n", failures);
-  return failures != 0;
+  return (failures != 0) | snr_test_report("spd_hostile");
 }

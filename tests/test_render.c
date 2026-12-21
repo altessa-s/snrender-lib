@@ -15,14 +15,9 @@
 #ifdef SNR_TEST_APPLE
 #include <CoreGraphics/CoreGraphics.h>
 #endif
-/* Abort with file, line and expression when a condition fails. */
-#define CHECK(x)                                              \
-  do {                                                        \
-    if (!(x)) {                                               \
-      fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #x); \
-      exit(1);                                                \
-    }                                                         \
-  } while (0)
+/* A failed CHECK exits the test with status 1. */
+#define SNR_TEST_ON_FAILURE exit(1)
+#include "snr_test.h"
 
 /* Check that a call returned SNR_OK. */
 #define OK(x) CHECK((x) == SNR_OK)
@@ -668,5 +663,5 @@ int main(int argc, char** argv) {
   sn_notebook_free(n);
   printf("%s: %zu fixture pages; %zu exact gray/alpha goldens passed\n",
          SNR_SUITE, total, golden);
-  return 0;
+  return snr_test_report("render");
 }

@@ -26,16 +26,13 @@
 
 #include "source_pdf.h"
 
-/* Abort with the failing expression and the entry point and failure position
- * being tried. */
-#define CHECK(x)                                                              \
-  do {                                                                        \
-    if (!(x)) {                                                               \
-      fprintf(stderr, "%s:%d: %s (%s, limit or k %zu)\n", __FILE__, __LINE__, \
-              #x, current_name, current_k);                                   \
-      exit(1);                                                                \
-    }                                                                         \
-  } while (0)
+/* A failed CHECK exits the test with status 1. */
+#define SNR_TEST_ON_FAILURE exit(1)
+/* After a failed CHECK, name the entry point and failure position being
+ * tried. */
+#define SNR_TEST_NOTE() \
+  fprintf(stderr, "    (%s, limit or k %zu)\n", current_name, current_k)
+#include "snr_test.h"
 
 /* Entry point being exercised, for failure messages. */
 static const char* current_name = "";
@@ -696,5 +693,5 @@ int main(int argc, char** argv) {
 #endif
   overlay_sweep(&multi);
   free(rle);
-  return 0;
+  return snr_test_report("sink_failures");
 }

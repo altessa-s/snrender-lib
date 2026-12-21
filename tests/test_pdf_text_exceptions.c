@@ -6,14 +6,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Abort with file, line and expression when a condition fails. */
-#define CHECK(x)                                              \
-  do {                                                        \
-    if (!(x)) {                                               \
-      fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #x); \
-      abort();                                                \
-    }                                                         \
-  } while (0)
+/* A failed CHECK aborts, so sanitizers and debuggers stop at the failure. */
+#define SNR_TEST_ON_FAILURE abort()
+#include "snr_test.h"
 
 /* These hooks exist only in the static SNR_TESTING library, like the output
  * allocation hook. Run this test under leaks --atExit as well as ASan: ARC
@@ -75,5 +70,5 @@ int main(int argc, char** argv) {
 
   free(pdf);
   puts("PDFKit: 1024 injected exceptions and recovery passed");
-  return 0;
+  return snr_test_report("pdf_text_exceptions");
 }

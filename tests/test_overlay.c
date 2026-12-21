@@ -5,14 +5,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-/* Exit with the line and expression when x is false. */
-#define CHECK(x)                                      \
-  do {                                                \
-    if (!(x)) {                                       \
-      fprintf(stderr, "line %d: %s\n", __LINE__, #x); \
-      exit(1);                                        \
-    }                                                 \
-  } while (0)
+/* A failed CHECK exits the test with status 1. */
+#define SNR_TEST_ON_FAILURE exit(1)
+#include "snr_test.h"
 
 /* Read a whole file into a buffer; any failure exits through CHECK. */
 static snr_buffer read_file(const char* name) {
@@ -145,5 +140,5 @@ int main(int argc, char** argv) {
   sn_notebook_free(n);
   snr_buffer_free(&mark);
   snr_buffer_free(&pdf);
-  return 0;
+  return snr_test_report("overlay");
 }

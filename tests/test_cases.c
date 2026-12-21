@@ -7,14 +7,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-/* Exit with the file, line and expression when x is false. */
-#define CHECK(x)                                              \
-  do {                                                        \
-    if (!(x)) {                                               \
-      fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #x); \
-      exit(1);                                                \
-    }                                                         \
-  } while (0)
+/* A failed CHECK exits the test with status 1. */
+#define SNR_TEST_ON_FAILURE exit(1)
+#include "snr_test.h"
 
 /* Output callback that checks it received data and drops it. */
 static snr_status discard(void* ctx, const uint8_t* data, size_t size) {
@@ -372,5 +367,5 @@ int main(void) {
   if (!strcmp(SNR_SUITE, "hostile")) hostile();
   if (!strcmp(SNR_SUITE, "damaged_images")) damaged();
 
-  return 0;
+  return snr_test_report("cases");
 }

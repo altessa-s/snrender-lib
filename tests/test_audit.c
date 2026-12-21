@@ -6,15 +6,9 @@
 
 #include "../src/pdf/snr_pdf_edit.h"
 #include "source_pdf.h"
-/* Fail the enclosing test function with the line and expression when x is
- * false. */
-#define CHECK(x)                                      \
-  do {                                                \
-    if (!(x)) {                                       \
-      fprintf(stderr, "line %d: %s\n", __LINE__, #x); \
-      return 1;                                       \
-    }                                                 \
-  } while (0)
+/* A failed CHECK returns 1 from the enclosing test function. */
+#define SNR_TEST_ON_FAILURE return 1
+#include "snr_test.h"
 
 /* Output callback that only counts how many times it is called. */
 static snr_status collect(void* context, const uint8_t* bytes, size_t size) {
@@ -384,5 +378,7 @@ static int pdf(void) {
 }
 /* Run every audit test and return nonzero if one fails. */
 int main(void) {
-  return images() || signature_graphs() || damaged_object_stream() || pdf();
+  int failed =
+      images() || signature_graphs() || damaged_object_stream() || pdf();
+  return failed | snr_test_report("audit");
 }

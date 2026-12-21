@@ -6,14 +6,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-/* Abort with file, line and expression when a condition fails. */
-#define CHECK(x)                                              \
-  do {                                                        \
-    if (!(x)) {                                               \
-      fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #x); \
-      abort();                                                \
-    }                                                         \
-  } while (0)
+/* A failed CHECK aborts, so sanitizers and debuggers stop at the failure. */
+#define SNR_TEST_ON_FAILURE abort()
+#include "snr_test.h"
 
 /* Maps a rectangle in unrotated page space to the displayed page for the
  * given rotation. */
@@ -238,5 +233,5 @@ int main(int argc, char** argv) {
   r = (sn_rect){NAN, 0, 10, 10, false};
   failure(pdf, size, 0, &r, 1, nullptr, SNR_ERR_INVALID_ARGUMENT);
   free(pdf);
-  return 0;
+  return snr_test_report("pdf_text");
 }
