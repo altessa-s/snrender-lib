@@ -569,8 +569,8 @@ library, public headers, CMake package and pkg-config files, command-line tool,
 LICENSE, COPYRIGHT and README.md. Builds use Release, WERROR, tools enabled,
 `BUILD_SHARED_LIBS=OFF`, Apple on macOS and Cairo on Linux/Windows, with PDFium
 previews enabled on Cairo. Dependencies are not bundled. Consumers supply
-snnote-lib at pinned commit `cfeee847444059e19a2bbf4be0fdf66ce388f4a3`,
-snspd-lib at pinned commit `a5dc869f569d5bc096853de3fa01d2b32ba3d9ad`, zlib,
+snnote-lib at pinned commit `41e00afc625f702c46415e8212018b2e85ae67a9`,
+snspd-lib at pinned commit `204a44d6eede74d661b66c43aa9ce7868192509a`, zlib,
 and, for Cairo builds, Cairo, FreeType and GdkPixbuf. Cairo previews additionally
 need PDFium at build and runtime, including its license notices when redistributed.
 The Linux and Windows command-line tools link the PDFium shared library
@@ -629,7 +629,7 @@ Canvas centring on the saved viewport point is inferred from a single export,
 not established format semantics; page anchoring and viewport scale semantics
 are unconfirmed. The reader's geometry helpers subtract the viewport point
 without applying scale or a half-page offset. See SNSpd's
-[format evidence](https://github.com/altessa-s/snspd-lib/blob/v1.0.2/docs/format.md#tile-grid).
+[format evidence](https://github.com/altessa-s/snspd-lib/blob/v1.0.3/docs/format.md#tile-grid).
 
 `SNR_SPD_PAINTED_BOUNDS` instead exports the union of selected stored tile
 rectangles, including transparent/damaged tiles, translating it to the top
