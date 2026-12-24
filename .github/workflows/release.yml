@@ -14,6 +14,7 @@ permissions:
   contents: read
 jobs:
   verify:
+    timeout-minutes: 10
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.header.outputs.version }}
@@ -24,6 +25,7 @@ jobs:
           version="$(python3 tests/check_version.py "$GITHUB_REF_NAME")"
           echo "version=$version" >> "$GITHUB_OUTPUT"
   gcc15:
+    timeout-minutes: 60
     needs: verify
     env:
       PDFium_ROOT: ${{ github.workspace }}/build/pdfium
@@ -58,6 +60,7 @@ jobs:
       - run: cmake --build build/release --target all check
       - run: ctest --test-dir build/release -R "^links$" --output-on-failure --no-tests=error
   package_apple:
+    timeout-minutes: 60
     needs: verify
     env:
       PDFium_ROOT: ${{ github.workspace }}/build/pdfium
@@ -102,6 +105,7 @@ jobs:
           path: build/dist/*
           if-no-files-found: error
   package_linux:
+    timeout-minutes: 60
     needs: verify
     env:
       PDFium_ROOT: ${{ github.workspace }}/build/pdfium
@@ -146,6 +150,7 @@ jobs:
           path: build/dist/*
           if-no-files-found: error
   package_windows:
+    timeout-minutes: 90
     needs: verify
     env:
       PDFium_ROOT: ${{ github.workspace }}/build/pdfium
@@ -212,6 +217,7 @@ jobs:
           path: build/dist/*
           if-no-files-found: error
   publish:
+    timeout-minutes: 15
     permissions:
       contents: write
     needs: [verify, gcc15, package_apple, package_linux, package_windows]

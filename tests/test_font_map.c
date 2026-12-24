@@ -12,17 +12,25 @@
 #include "../backends/linux/snr_font.h"
 #include "../src/snr_text.h"
 
+/* Check the glyph map of the Linux text font: font creation, glyph ceiling,
+ * existing and invalid keys, charged work, and tree height for three insertion
+ * orders. Saves the font to argv[1]. */
 int main(int argc, char** argv) {
   if (argc < 2) return 2;
+
   text_font* font = calloc(1, sizeof *font);
+
   if (!font) return 1;
+
   uint64_t document_work = 0;
   snr_text_work work = {0, SIZE_MAX, &document_work, UINT64_MAX};
   font->work = &work;
   snr_status s = font_create(font);
   printf("font_create: %d glyphs=%ld\n", (int)s,
          font->face ? font->face->num_glyphs : -1L);
+
   if (s) return 1;
+
   FT_Error e = FT_Load_Glyph(font->face, 1, FT_LOAD_NO_HINTING);
   printf("load glyph 1: %d advance=%ld\n", e,
          (long)font->face->glyph->advance.x);
@@ -31,6 +39,7 @@ int main(int argc, char** argv) {
          (long)font->face->glyph->advance.x);
   /* Directory lengths include every padded table in the saved face. */
   size_t size = 12 + 8 * 16;
+
   for (int i = 0; i < 8; i++) {
     const uint8_t* entry = font->bytes + 12 + i * 16;
     size_t end = ((size_t)entry[8] << 24 | (size_t)entry[9] << 16 |
@@ -38,8 +47,10 @@ int main(int argc, char** argv) {
                  ((size_t)entry[12] << 24 | (size_t)entry[13] << 16 |
                   (size_t)entry[14] << 8 | entry[15]);
     end = (end + 3) & ~(size_t)3;
+
     if (end > size) size = end;
   }
+
   FILE* f = fopen(argv[1], "wb");
   fwrite(font->bytes, 1, size, f);
   fclose(f);
@@ -47,13 +58,17 @@ int main(int argc, char** argv) {
   unsigned long glyph = 0;
   size_t inserted = 0;
   snr_status last = SNR_OK;
+
   for (uint32_t k = 0; k < 70000; k++) {
     char key[8];
     int n = snprintf(key, sizeof key, "%05u", k);
     last = scalar_glyph(font, key, (size_t)n, &glyph);
+
     if (last) break;
+
     inserted++;
   }
+
   printf("inserted %zu before status %d; last glyph %lu\n", inserted, (int)last,
          glyph);
   bool ok = inserted == 65533 && last == SNR_ERR_LIMIT;
@@ -80,13 +95,17 @@ int main(int argc, char** argv) {
   work.document_limit = document_work;
   ok = ok && scalar_glyph(font, "00000", 5, &glyph) == SNR_ERR_LIMIT;
   font_free(font);
+
   for (unsigned order = 0; order < 3; order++) {
     font = calloc(1, sizeof *font);
+
     if (!font) return 1;
+
     work = (snr_text_work){0, SIZE_MAX, &document_work, UINT64_MAX};
     document_work = 0;
     font->work = &work;
     unsigned maximum = 0;
+
     for (unsigned i = 0; i < 65533; i++) {
       unsigned k = order == 0   ? i
                    : order == 1 ? 65532 - i
@@ -97,9 +116,12 @@ int main(int argc, char** argv) {
       uint64_t before = document_work;
       ok = ok && scalar_glyph(font, key, (size_t)length, &glyph) == SNR_OK;
       unsigned comparisons = (unsigned)(document_work - before);
+
       if (comparisons > maximum) maximum = comparisons;
+
       ok = ok && comparisons <= 22 && scalar_height(font, font->root) <= 22;
     }
+
     for (unsigned k = 0; k < 65533; k++) {
       char key[8];
       int length = snprintf(key, sizeof key, "%05u", k);
@@ -112,10 +134,12 @@ int main(int argc, char** argv) {
                                        : (65532 - k) * 2 + 2;
       ok = ok && glyph == expected;
     }
+
     printf(
         "order %u: 65533 keys, height %u, maximum insertion comparisons %u\n",
         order, scalar_height(font, font->root), maximum);
     font_free(font);
   }
+
   return ok ? 0 : 1;
 }

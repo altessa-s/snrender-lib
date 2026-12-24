@@ -13,5 +13,7 @@ static long original_length(FILE* input) {
   long size = ftell(input);
   return size >= 0 && size < LONG_MAX ? size + 1 : size;
 }
+/* Make the tool see one byte more than the file holds, so its read comes up
+ * short. */
 #define ftell original_length
 #include "../tools/snrender.c"

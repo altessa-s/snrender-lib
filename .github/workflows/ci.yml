@@ -8,6 +8,7 @@ permissions:
   contents: read
 jobs:
   apple:
+    timeout-minutes: 90
     env:
       PDFium_ROOT: ${{ github.workspace }}/build/pdfium
     runs-on: macos-15
@@ -59,6 +60,7 @@ jobs:
       - run: cmake --build build/no-spd --target test_spd
       - run: ctest --test-dir build/no-spd -R '^spd$' --output-on-failure --no-tests=error
   linux:
+    timeout-minutes: 60
     env:
       PDFium_ROOT: ${{ github.workspace }}/build/pdfium
     runs-on: ubuntu-24.04
@@ -71,7 +73,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: apt-get update
-      - run: apt-get install -y clang libclang-rt-19-dev cmake ninja-build pkg-config python3 ca-certificates git libcairo2-dev libfreetype-dev libgdk-pixbuf-2.0-dev libpng-dev libpoppler-glib-dev zlib1g-dev poppler-utils fonts-noto-cjk python3-pypdf
+      # sudo lets the shared c23-clang action, written for the runner, install
+      # its compiler inside this root container too.
+      - run: apt-get install -y sudo cmake ninja-build pkg-config python3 ca-certificates git libcairo2-dev libfreetype-dev libgdk-pixbuf-2.0-dev libpng-dev libpoppler-glib-dev zlib1g-dev poppler-utils fonts-noto-cjk python3-pypdf
+      - uses: ./.github/actions/c23-clang
       - run: python3 scripts/fetch-pdfium.py --platform linux-x64 --output build/pdfium
       - run: pkg-config --modversion cairo
       - id: reader
@@ -88,11 +93,11 @@ jobs:
           ref: ${{ steps.reader.outputs.spd_commit }}
           persist-credentials: false
           path: build/spd
-      - run: cmake -S build/reader -B build/reader-build -G Ninja -DCMAKE_C_COMPILER=clang -DSNNOTE_BUILD_TESTS=OFF -DSNNOTE_BUILD_TOOLS=OFF -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/build/install"
-      - run: cmake -S build/spd -B build/spd-build -G Ninja -DCMAKE_C_COMPILER=clang -DSNSPD_BUILD_TESTS=OFF -DSNSPD_BUILD_TOOLS=OFF -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/build/install"
+      - run: cmake -S build/reader -B build/reader-build -G Ninja -DCMAKE_C_COMPILER="$CC" -DSNNOTE_BUILD_TESTS=OFF -DSNNOTE_BUILD_TOOLS=OFF -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/build/install"
+      - run: cmake -S build/spd -B build/spd-build -G Ninja -DCMAKE_C_COMPILER="$CC" -DSNSPD_BUILD_TESTS=OFF -DSNSPD_BUILD_TOOLS=OFF -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/build/install"
       - run: cmake --build build/reader-build --target install
       - run: cmake --build build/spd-build --target install
-      - run: cmake -S . -B build/release -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/build/install" -DBUILD_SHARED_LIBS=${{ matrix.shared }} -DSNRENDER_WERROR=ON -DSNRENDER_REQUIRE_PDF_TESTS=ON -DSNRENDER_ENABLE_PDFIUM=${{ matrix.pdfium }} -DSNRENDER_REQUIRE_OVERLAY_TESTS=${{ matrix.pdfium }} -DSNRENDER_ENABLE_SPD=ON
+      - run: cmake -S . -B build/release -G Ninja -DCMAKE_C_COMPILER="$CC" -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/build/install" -DBUILD_SHARED_LIBS=${{ matrix.shared }} -DSNRENDER_WERROR=ON -DSNRENDER_REQUIRE_PDF_TESTS=ON -DSNRENDER_ENABLE_PDFIUM=${{ matrix.pdfium }} -DSNRENDER_REQUIRE_OVERLAY_TESTS=${{ matrix.pdfium }} -DSNRENDER_ENABLE_SPD=ON
       - run: cmake --build build/release --target all check
       - run: ctest --test-dir build/release -R "^links$" --output-on-failure --no-tests=error
       - if: matrix.shared == 'ON'
@@ -102,30 +107,31 @@ jobs:
         run: echo "PDFium_ROOT=" >> "$GITHUB_ENV"
       # The shared package does not embed the SDK path. GNU ld needs its
       # transitive dependency directory independently of the runtime loader.
-      - run: cmake -S tests/installed_consumer -B build/consumer -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/build/install" -DCMAKE_EXE_LINKER_FLAGS="-Wl,-rpath-link,$PWD/build/pdfium/lib" -DSNRENDER_CONSUMER_SPD=ON
+      - run: cmake -S tests/installed_consumer -B build/consumer -G Ninja -DCMAKE_C_COMPILER="$CC" -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/build/install" -DCMAKE_EXE_LINKER_FLAGS="-Wl,-rpath-link,$PWD/build/pdfium/lib" -DSNRENDER_CONSUMER_SPD=ON
       - run: cmake --build build/consumer
       - run: LD_LIBRARY_PATH="$PWD/build/pdfium/lib:$LD_LIBRARY_PATH" build/consumer/consumer
       # A build that never sets BUILD_SHARED_LIBS is static; its installed
       # package must still find PDFium for the consumer.
       - if: matrix.shared == 'OFF' && matrix.pdfium == 'ON'
-        run: cmake -S . -B build/default-static -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/build/install" -DSNRENDER_BUILD_TESTS=OFF -DSNRENDER_BUILD_TOOLS=OFF -DSNRENDER_ENABLE_PDFIUM=ON -DSNRENDER_ENABLE_SPD=ON
+        run: cmake -S . -B build/default-static -G Ninja -DCMAKE_C_COMPILER="$CC" -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/build/install" -DSNRENDER_BUILD_TESTS=OFF -DSNRENDER_BUILD_TOOLS=OFF -DSNRENDER_ENABLE_PDFIUM=ON -DSNRENDER_ENABLE_SPD=ON
       - if: matrix.shared == 'OFF' && matrix.pdfium == 'ON'
         run: cmake --build build/default-static
       - if: matrix.shared == 'OFF' && matrix.pdfium == 'ON'
         run: cmake --install build/default-static --prefix "$GITHUB_WORKSPACE/build/default-install"
       - if: matrix.shared == 'OFF' && matrix.pdfium == 'ON'
-        run: cmake -S tests/installed_consumer -B build/default-consumer -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/build/default-install;$GITHUB_WORKSPACE/build/install" -DSNRENDER_CONSUMER_SPD=ON
+        run: cmake -S tests/installed_consumer -B build/default-consumer -G Ninja -DCMAKE_C_COMPILER="$CC" -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/build/default-install;$GITHUB_WORKSPACE/build/install" -DSNRENDER_CONSUMER_SPD=ON
       - if: matrix.shared == 'OFF' && matrix.pdfium == 'ON'
         run: cmake --build build/default-consumer
       - if: matrix.shared == 'OFF' && matrix.pdfium == 'ON'
         run: LD_LIBRARY_PATH="$PWD/build/pdfium/lib:$LD_LIBRARY_PATH" build/default-consumer/consumer
-      - run: cmake -S . -B build/asan -G Ninja -DPDFium_ROOT="$GITHUB_WORKSPACE/build/pdfium" -DCMAKE_C_COMPILER=clang -DCMAKE_BUILD_TYPE=Debug -DSNRENDER_READER_SOURCE="$GITHUB_WORKSPACE/build/reader" -DSNRENDER_WERROR=ON -DSNRENDER_REQUIRE_PDF_TESTS=ON -DSNRENDER_ENABLE_PDFIUM=${{ matrix.pdfium }} -DSNRENDER_REQUIRE_OVERLAY_TESTS=${{ matrix.pdfium }} -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer" -DSNRENDER_ENABLE_SPD=ON -DSNRENDER_SPD_SOURCE="$GITHUB_WORKSPACE/build/spd"
+      - run: cmake -S . -B build/asan -G Ninja -DPDFium_ROOT="$GITHUB_WORKSPACE/build/pdfium" -DCMAKE_C_COMPILER="$CC" -DCMAKE_BUILD_TYPE=Debug -DSNRENDER_READER_SOURCE="$GITHUB_WORKSPACE/build/reader" -DSNRENDER_WERROR=ON -DSNRENDER_REQUIRE_PDF_TESTS=ON -DSNRENDER_ENABLE_PDFIUM=${{ matrix.pdfium }} -DSNRENDER_REQUIRE_OVERLAY_TESTS=${{ matrix.pdfium }} -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer" -DSNRENDER_ENABLE_SPD=ON -DSNRENDER_SPD_SOURCE="$GITHUB_WORKSPACE/build/spd"
       - run: cmake --build build/asan --target all check
       - name: Verify disabled Atelier support
-        run: cmake -S . -B build/no-spd -G Ninja -DCMAKE_C_COMPILER=clang -DSNRENDER_READER_SOURCE="$GITHUB_WORKSPACE/build/reader" -DSNRENDER_ENABLE_SPD=OFF -DSNRENDER_BUILD_TOOLS=OFF -DSNRENDER_WERROR=ON
+        run: cmake -S . -B build/no-spd -G Ninja -DCMAKE_C_COMPILER="$CC" -DSNRENDER_READER_SOURCE="$GITHUB_WORKSPACE/build/reader" -DSNRENDER_ENABLE_SPD=OFF -DSNRENDER_BUILD_TOOLS=OFF -DSNRENDER_WERROR=ON
       - run: cmake --build build/no-spd --target test_spd
       - run: ctest --test-dir build/no-spd -R '^spd$' --output-on-failure --no-tests=error
   windows:
+    timeout-minutes: 90
     env:
       PDFium_ROOT: ${{ github.workspace }}/build/pdfium
     runs-on: windows-latest
@@ -194,6 +200,7 @@ jobs:
       - run: cmake --build build/no-spd --target test_spd
       - run: ctest --test-dir build/no-spd -R '^spd$' --output-on-failure --no-tests=error
   format:
+    timeout-minutes: 10
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -201,4 +208,4 @@ jobs:
         with:
           python-version: '3.13'
       - run: python3 -m pip install clang-format==21.1.8
-      - run: git ls-files '*.c' '*.h' '*.m' | xargs clang-format --dry-run --Werror
+      - run: git ls-files '*.c' '*.h' '*.cpp' '*.m' | xargs clang-format --dry-run --Werror

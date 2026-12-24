@@ -1,0 +1,85 @@
+# Copyright 2026 ALTESSA SOLUTIONS INC.
+# Use of this source code is governed by an MIT-style license that can be
+# found in the LICENSE file.
+
+name: CodeQL
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+  schedule:
+    - cron: "23 4 * * 1"
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  analyze:
+    name: Analyse C
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      PDFium_ROOT: ${{ github.workspace }}/build/pdfium
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/c23-clang
+      # The Cairo backend with PDFium and Atelier drawings compiles every
+      # source of the library. The build below makes only the library and
+      # the snrender tool: the tests are EXCLUDE_FROM_ALL and are not built
+      # or analysed, and Poppler and libpng are installed only so that
+      # configuring the test targets succeeds.
+      - run: sudo apt-get install -y -q ninja-build pkg-config libcairo2-dev libfreetype-dev libgdk-pixbuf-2.0-dev libpng-dev libpoppler-glib-dev zlib1g-dev
+      - run: python3 scripts/fetch-pdfium.py --platform linux-x64 --output build/pdfium
+      - id: reader
+        run: python3 tests/reader_commit.py >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7
+        with:
+          repository: altessa-s/snnote-lib
+          ref: ${{ steps.reader.outputs.commit }}
+          persist-credentials: false
+          path: build/reader
+      - uses: actions/checkout@v7
+        with:
+          repository: altessa-s/snspd-lib
+          ref: ${{ steps.reader.outputs.spd_commit }}
+          persist-credentials: false
+          path: build/spd
+      # SNNote and SNSpd are installed before the trace starts, so that the
+      # analysis sees this library and its programs only; the two
+      # dependencies are analysed in their own repositories.
+      - run: cmake -S build/reader -B build/reader-build -G Ninja -DCMAKE_C_COMPILER="$CC" -DSNNOTE_BUILD_TESTS=OFF -DSNNOTE_BUILD_TOOLS=OFF -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/build/install"
+      - run: cmake -S build/spd -B build/spd-build -G Ninja -DCMAKE_C_COMPILER="$CC" -DSNSPD_BUILD_TESTS=OFF -DSNSPD_BUILD_TOOLS=OFF -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/build/install"
+      - run: cmake --build build/reader-build --target install
+      - run: cmake --build build/spd-build --target install
+      - uses: github/codeql-action/init@v4
+        with:
+          languages: c-cpp
+          build-mode: manual
+          config-file: ./.github/codeql/codeql-config.yml
+      - name: Build
+        run: |
+          cmake -S . -B build/codeql -G Ninja -DCMAKE_C_COMPILER="$CC" -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/build/install" \
+            -DSNRENDER_WERROR=ON -DSNRENDER_ENABLE_PDFIUM=ON -DSNRENDER_ENABLE_SPD=ON
+          cmake --build build/codeql --parallel
+      - uses: github/codeql-action/analyze@v4
+        with:
+          category: c
+          upload: never
+          output: sarif-results
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: codeql-sarif
+          path: sarif-results
+      - name: Fail on findings
+        run: |
+          results=$(jq -r '.runs[].results[]
+            | "\(.level // "warning")\t\(.ruleId)\t\(.locations[0].physicalLocation.artifactLocation.uri // "-"):\(.locations[0].physicalLocation.region.startLine // 0)\t\(.message.text | split("\n")[0])"' \
+            sarif-results/*.sarif)
+          if [ -n "$results" ]; then echo "$results"; fi
+          blocking=$(echo "$results" | awk -F'\t' '$1 == "error" || $1 == "warning"' | grep -c . || true)
+          echo "CodeQL: $(echo "$results" | grep -c . || true) results, $blocking of level error or warning"
+          test "$blocking" -eq 0

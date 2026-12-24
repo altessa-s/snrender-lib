@@ -15,20 +15,22 @@
 #ifdef SNR_TEST_APPLE
 #include <CoreGraphics/CoreGraphics.h>
 #endif
-#define CHECK(x)                                              \
-  do {                                                        \
-    if (!(x)) {                                               \
-      fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #x); \
-      exit(1);                                                \
-    }                                                         \
-  } while (0)
+/* A failed CHECK exits the test with status 1. */
+#define SNR_TEST_ON_FAILURE exit(1)
+#include "snr_test.h"
+
+/* Check that a call returned SNR_OK. */
 #define OK(x) CHECK((x) == SNR_OK)
 #include "png_decode.h"
+/* FNV-1a hash of a byte range, used to compare renders with golden values. */
 static uint64_t digest(const uint8_t* p, size_t n) {
   uint64_t h = UINT64_C(14695981039346656037);
+
   for (size_t i = 0; i < n; i++) h = (h ^ p[i]) * UINT64_C(1099511628211);
+
   return h;
 }
+/* Reads and parses a notebook file, aborting on any failure. */
 static sn_notebook* load(const char* path) {
   FILE* f = fopen(path, "rb");
   CHECK(f);
@@ -45,15 +47,18 @@ static sn_notebook* load(const char* path) {
   free(b);
   return n;
 }
+/* Cancel callback that counts its polls and always cancels. */
 static bool cancel(void* context) {
   (*(size_t*)context)++;
   return true;
 }
+/* Output callback that counts calls and refuses with the cancelled status. */
 static snr_status reject(void* context, const uint8_t* p, size_t n) {
   CHECK(p && n);
   (*(size_t*)context)++;
   return SNR_ERR_CANCELLED;
 }
+/* Output callback that appends the bytes to the snr_buffer in the context. */
 static snr_status append(void* context, const uint8_t* p, size_t n) {
   snr_buffer* b = context;
   uint8_t* bytes = realloc(b->bytes, b->size + n);
@@ -63,6 +68,7 @@ static snr_status append(void* context, const uint8_t* p, size_t n) {
   b->size += n;
   return SNR_OK;
 }
+/* Progress callback that checks calls arrive in order, within the total. */
 static void progress(void* context, size_t completed, size_t total) {
   size_t* calls = context;
   CHECK(completed == *calls);
@@ -70,10 +76,13 @@ static void progress(void* context, size_t completed, size_t total) {
   (*calls)++;
 }
 #ifndef SNR_TEST_APPLE
+/* Returns whether the needle occurs anywhere in the byte range. */
 static bool contains(const uint8_t* data, size_t size, const char* needle) {
   size_t length = strlen(needle);
+
   for (size_t i = 0; i + length <= size; i++)
     if (!memcmp(data + i, needle, length)) return true;
+
   return false;
 }
 /* From PDF 1.5 an indirect object is either in the file body or in an object
@@ -82,16 +91,23 @@ static bool contains(const uint8_t* data, size_t size, const char* needle) {
  * wherever the writer placed it. */
 static bool pdf_object_text(const snr_buffer* pdf, const char* needle) {
   if (contains(pdf->bytes, pdf->size, needle)) return true;
+
   static const char marker[] = "/Type /ObjStm";
+
   for (size_t i = 0; i + sizeof marker - 1 <= pdf->size; i++) {
     if (memcmp(pdf->bytes + i, marker, sizeof marker - 1)) continue;
+
     size_t start = i;
+
     while (start + 6 <= pdf->size && memcmp(pdf->bytes + start, "stream", 6))
       start++;
+
     start += 6;
+
     if (start < pdf->size && pdf->bytes[start] == '\r') start++;
     if (start < pdf->size && pdf->bytes[start] == '\n') start++;
     if (start >= pdf->size) break;
+
     size_t capacity = 1 << 16;
     uint8_t* text = malloc(capacity);
     CHECK(text);
@@ -99,25 +115,31 @@ static bool pdf_object_text(const snr_buffer* pdf, const char* needle) {
                   .avail_in = (uInt)(pdf->size - start)};
     CHECK(inflateInit(&z) == Z_OK);
     int status;
+
     do {
       if (z.total_out == capacity) {
         capacity *= 2;
         text = realloc(text, capacity);
         CHECK(text);
       }
+
       z.next_out = text + z.total_out;
       z.avail_out = (uInt)(capacity - z.total_out);
       status = inflate(&z, Z_NO_FLUSH);
     } while (status == Z_OK);
+
     CHECK(status == Z_STREAM_END);
     bool found = contains(text, z.total_out, needle);
     inflateEnd(&z);
     free(text);
+
     if (found) return true;
   }
+
   return false;
 }
 #endif
+/* Checks the PDF has the expected page count and page size in points. */
 static void pdf_check(const snr_buffer* pdf, size_t count, double width,
                       double height) {
   CHECK(pdf->size > 100 && !memcmp(pdf->bytes, "%PDF-", 5));
@@ -148,19 +170,25 @@ static void pdf_check(const snr_buffer* pdf, size_t count, double width,
   g_bytes_unref(bytes);
 #endif
 }
+/* Decodes the PNG and checks it matches the original bitmap pixels. */
 static void roundtrip(const snr_bitmap* original, const snr_buffer* png) {
   size_t width, height;
   uint8_t* pixels = png_decode(png, &width, &height);
   CHECK(width == original->width && height == original->height);
+
   for (size_t i = 0; i < original->width * original->height; i++) {
     unsigned alpha = pixels[i * 4 + 3];
     CHECK(alpha == original->pixels[i * 4 + 3]);
+
     for (size_t c = 0; c < 3; c++)
       CHECK(pixels[i * 4 + c] * alpha / 255 == original->pixels[i * 4 + c]);
   }
+
   free(pixels);
 }
 
+/* Checks the error status and message for invalid arguments, limits,
+ * cancellation and refusing outputs. */
 static void failures(void) {
   sn_page p = {.size = {2, 2}};
   sn_notebook n = {.pages = &p, .page_count = 1};
@@ -261,17 +289,21 @@ static void failures(void) {
   snr_raster_free(nullptr);
 }
 #ifdef SNR_TEST_CAIRO
+/* Checks links across pages of different sizes and orientations land on the
+ * right page and rectangle in the PDF. */
 static void mixed_links(void) {
   sn_page pages[] = {{.number = 1, .size = {1404, 1872}},
                      {.number = 2, .size = {1872, 1404}},
                      {.number = 3, .size = {1000, 700}}};
   sn_link links[4] = {0};
+
   for (size_t i = 0; i < 3; i++)
     links[i] = (sn_link){.page_number = (int64_t)i + 1,
                          .kind = 0,
                          .has_target_page_number = true,
                          .target_page_number = (int64_t)((i + 1) % 3) + 1,
                          .rect = {20, 30, 100, 40, false}};
+
   links[3] = (sn_link){.page_number = 3,
                        .kind = 4,
                        .url = {"https://example.com/", 20},
@@ -286,29 +318,37 @@ static void mixed_links(void) {
   PopplerDocument* doc =
       poppler_document_new_from_bytes(bytes, nullptr, nullptr);
   CHECK(doc && poppler_document_get_n_pages(doc) == 3);
+
   for (int i = 0; i < 3; i++) {
     PopplerPage* page = poppler_document_get_page(doc, i);
     GList* mappings = poppler_page_get_link_mapping(page);
     CHECK(g_list_length(mappings) == (i == 2 ? 2 : 1));
     bool found = false;
+
     for (GList* it = mappings; it; it = it->next) {
       PopplerLinkMapping* m = it->data;
+
       if (m->action->type != POPPLER_ACTION_GOTO_DEST) continue;
+
       found = true;
       CHECK(fabs(m->area.x1 - 4.8) < 1.1);
       CHECK(fabs(m->area.y1 - (pages[i].size.height * 0.24 - 16.8)) < 1.1);
       CHECK(fabs(m->area.y2 - (pages[i].size.height * 0.24 - 7.2)) < 1.1);
     }
+
     CHECK(found);
     poppler_page_free_link_mapping(mappings);
     g_object_unref(page);
   }
+
   g_object_unref(doc);
   g_bytes_unref(bytes);
   snr_buffer_free(&pdf);
   puts("three distinct page heights retain all link positions");
 }
 #endif
+/* Checks the PDF text layer keeps Latin, Cyrillic and Chinese words
+ * searchable and the outline entries. */
 static void unicode_pdf(void) {
   const sn_word words[] = {{{"Searchable", 10}, {10, 10, 30, 8, false}},
                            {{"Привет", 12}, {10, 25, 30, 8, false}},
@@ -363,11 +403,13 @@ static void unicode_pdf(void) {
   CGPDFArrayRef rect = nullptr;
   CHECK(CGPDFDictionaryGetArray(annot, "Rect", &rect));
   double expected[] = {4.8, 432.48, 28.8, 442.08};
+
   for (size_t i = 0; i < 4; i++) {
     CGPDFReal value;
     CHECK(CGPDFArrayGetNumber(rect, i, &value));
     CHECK(fabs(value - expected[i]) < 0.01);
   }
+
   CGPDFArrayRef destination = nullptr;
   CHECK(CGPDFDictionaryGetArray(annot, "Dest", &destination));
   CGPDFDictionaryRef target_page = nullptr;
@@ -391,8 +433,10 @@ static void unicode_pdf(void) {
   GList* mappings = poppler_page_get_link_mapping(page);
   CHECK(g_list_length(mappings) == 2);
   bool found_uri = false, found_dest = false;
+
   for (GList* it = mappings; it; it = it->next) {
     PopplerLinkMapping* mapping = it->data;
+
     if (mapping->action->type == POPPLER_ACTION_GOTO_DEST) {
       found_dest = true;
       CHECK(fabs(mapping->area.y1 - 432.48) < 1.1);
@@ -407,6 +451,7 @@ static void unicode_pdf(void) {
       CHECK(!strcmp(mapping->action->uri.uri, "https://example.com/"));
     }
   }
+
   CHECK(found_uri && found_dest);
   poppler_page_free_link_mapping(mappings);
   PopplerIndexIter* root = poppler_index_iter_new(doc);
@@ -437,12 +482,16 @@ static void unicode_pdf(void) {
   CHECK(!fclose(f));
   snr_buffer_free(&pdf);
 }
+/* Runs the suite named by SNR_SUITE: the limits, recognition, links and
+ * outline checks, or every page in the golden list. */
 int main(int argc, char** argv) {
   CHECK(argc == 2);
+
   if (!strcmp(SNR_SUITE, "limits")) {
     failures();
     return 0;
   }
+
   if (!strcmp(SNR_SUITE, "recognition") || !strcmp(SNR_SUITE, "links") ||
       !strcmp(SNR_SUITE, "outline")) {
     unicode_pdf();
@@ -451,6 +500,7 @@ int main(int argc, char** argv) {
 #endif
     return 0;
   }
+
   char manifest[2048];
   snprintf(manifest, sizeof manifest, "%s/goldens.tsv", argv[1]);
   FILE* f = fopen(manifest, "r");
@@ -459,6 +509,7 @@ int main(int argc, char** argv) {
   size_t index, total = 0, golden = 0;
   char previous[512] = "";
   sn_notebook* n = nullptr;
+
   while (fscanf(f, "%511s %zu %31s %31s", name, &index, g, a) == 4) {
     if (strcmp(previous, name)) {
       sn_notebook_free(n);
@@ -470,9 +521,11 @@ int main(int argc, char** argv) {
 
     snr_options o = snr_options_default();
     o.has_background = true;
+
     if (!strcmp(SNR_SUITE, "composition")) {
       snr_raster raster = {0};
       OK(snr_page_raster(n, index, &o, &raster, nullptr));
+
       if (strcmp(g, "-")) {
         CHECK(digest(raster.gray, raster.width * raster.height) ==
               strtoull(g, nullptr, 16));
@@ -480,11 +533,14 @@ int main(int argc, char** argv) {
               strtoull(a, nullptr, 16));
         golden++;
       }
+
       snr_raster_free(&raster);
       total++;
       continue;
     }
+
     o.scale = 0.125;
+
     if (!strcmp(SNR_SUITE, "png")) {
       snr_bitmap bitmap = {0};
       snr_buffer png = {0}, streamed = {0};
@@ -501,6 +557,7 @@ int main(int argc, char** argv) {
       total++;
       continue;
     }
+
     if (!strcmp(SNR_SUITE, "svg")) {
       snr_buffer svg = {0}, again = {0};
       OK(snr_page_svg(n, index, &o, &svg, nullptr));
@@ -509,24 +566,30 @@ int main(int argc, char** argv) {
             !memcmp(svg.bytes, again.bytes, svg.size));
       const char aspect[] = "preserveAspectRatio=\"none\"";
       bool found_aspect = false;
+
       for (size_t k = 0; k + sizeof aspect - 1 <= svg.size; k++)
         if (!memcmp(svg.bytes + k, aspect, sizeof aspect - 1))
           found_aspect = true;
+
       CHECK(found_aspect);
       snr_buffer_free(&svg);
       snr_buffer_free(&again);
       total++;
       continue;
     }
+
     snr_buffer pdf = {0};
     OK(snr_page_pdf(n, index, &o, &pdf, nullptr));
     double dpi = n->equipment == SN_EQUIPMENT_A5X ? 226 : 300;
     const sn_string* machine =
         sn_metadata_get(&n->pages[index].metadata, "PAGEMACHINETYPE");
+
     if (machine)
       dpi = (machine->length == 1 && machine->data[0] == '3') ? 226 : 300;
+
     pdf_check(&pdf, 1, n->pages[index].size.width * 72 / dpi,
               n->pages[index].size.height * 72 / dpi);
+
     if (!strcmp(SNR_SUITE, "pdf_structure")) {
       char path[128];
       snprintf(path, sizeof path, "fixture-%zu.pdf", total);
@@ -538,18 +601,22 @@ int main(int argc, char** argv) {
       saved = fopen(path, "w");
       CHECK(saved);
       const sn_recognition* rec = n->pages[index].recognition;
+
       if (rec)
         for (size_t ei = 0; ei < rec->element_count; ei++) {
           const sn_element* el = rec->elements + ei;
           snr_text_line line =
               snr_text_line_create(el, n->pages[index].size.width * 25.4 / dpi,
                                    n->pages[index].size.height * 25.4 / dpi);
+
           for (size_t wi = 0; wi < el->word_count; wi++) {
             const sn_word* word = el->words + wi;
             sn_rect box = word->box;
+
             if (!snr_box_clip(&box, n->pages[index].size.width * 25.4 / dpi,
                               n->pages[index].size.height * 25.4 / dpi))
               continue;
+
             sn_rect original = box;
             /* Structured recognition deliberately normalizes vertical line
              * metrics. Search must still fit each emitted word rectangle. */
@@ -558,19 +625,24 @@ int main(int argc, char** argv) {
                               n->pages[index].size.height * 25.4 / dpi, &box);
             snr_text clean = snr_recognition_text(word->label);
             CHECK(!clean.status);
+
             if (clean.length) {
               fprintf(saved, "%.9g %.9g %.9g %.9g ", box.x, box.y, box.width,
                       box.height);
               fprintf(saved, "%.9g %.9g %.9g %.9g %.9g ", original.x,
                       original.y, original.width, original.height,
                       line.valid ? line.normal_height : 0);
+
               for (size_t bi = 0; bi < clean.length; bi++)
                 fprintf(saved, "%02x", (unsigned char)clean.data[bi]);
+
               fputc('\n', saved);
             }
+
             free(clean.data);
           }
         }
+
       fclose(saved);
       snr_buffer off = {0};
       o.recognition = false;
@@ -582,12 +654,14 @@ int main(int argc, char** argv) {
       fclose(saved);
       snr_buffer_free(&off);
     }
+
     snr_buffer_free(&pdf);
     total++;
   }
+
   fclose(f);
   sn_notebook_free(n);
   printf("%s: %zu fixture pages; %zu exact gray/alpha goldens passed\n",
          SNR_SUITE, total, golden);
-  return 0;
+  return snr_test_report("render");
 }

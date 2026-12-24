@@ -7,22 +7,58 @@
 #include <string.h>
 
 #include "source_pdf.h"
-#define CHECK(x)                                      \
-  do {                                                \
-    if (!(x)) {                                       \
-      fprintf(stderr, "line %d: %s\n", __LINE__, #x); \
-      return 1;                                       \
-    }                                                 \
-  } while (0)
+/* A failed CHECK returns 1 from the enclosing test function. */
+#define SNR_TEST_ON_FAILURE return 1
+#include "snr_test.h"
+
 #ifdef SNR_OVERLAY_SUPPORTED
+/* Write into out a one-page PDF whose MediaBox is width by height points, with
+ * a correct cross-reference table; returns its length. */
+static size_t sized_pdf(char* out, size_t size, double width, double height) {
+  size_t offsets[4], n = 0;
+  const char* objects[3] = {"<< /Type /Catalog /Pages 2 0 R >>",
+                            "<< /Type /Pages /Count 1 /Kids [ 3 0 R ] >>",
+                            nullptr};
+  char page[128];
+  snprintf(page, sizeof page,
+           "<< /Type /Page /Parent 2 0 R /Resources << >> "
+           "/MediaBox [ 0 0 %g %g ] >>",
+           width, height);
+  objects[2] = page;
+  n += (size_t)snprintf(out + n, size - n, "%%PDF-1.4\n");
+
+  for (size_t i = 0; i < 3; i++) {
+    offsets[i] = n;
+    n += (size_t)snprintf(out + n, size - n, "%zu 0 obj\n%s\nendobj\n", i + 1,
+                          objects[i]);
+  }
+
+  offsets[3] = n;
+  n += (size_t)snprintf(out + n, size - n, "xref\n0 4\n0000000000 65535 f \n");
+
+  for (size_t i = 0; i < 3; i++)
+    n += (size_t)snprintf(out + n, size - n, "%010zu 00000 n \n", offsets[i]);
+
+  n += (size_t)snprintf(out + n, size - n,
+                        "trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n%zu\n"
+                        "%%%%EOF\n",
+                        offsets[3]);
+  return n;
+}
+/* Count of warnings about disagreeing pairs, and of all warnings. */
 static size_t warnings, all_warnings;
+/* Log callback that counts warnings. */
 static void count_warning(snr_log_level level, const char* message,
                           void* context) {
   (void)context;
+
   if (level == SNR_LOG_WARNING) all_warnings++;
   if (level == SNR_LOG_WARNING && strstr(message, "disagree")) warnings++;
 }
 #endif
+/* Overlay option and result contract: argument validation, unsupported kinds,
+ * strict and default handling of disagreeing pairs, dropped sheets, output
+ * limits and preview density. */
 int main(void) {
   sn_page page = {.number = 2, .size = {120, 160}};
   sn_notebook n = {.kind = SN_KIND_MARK,
@@ -82,8 +118,10 @@ int main(void) {
                              &bitmap, &e) == SNR_OK);
   CHECK(bitmap.width == 120 && bitmap.height == 160);
   CHECK(!result.annotated_pages_drawn);
+
   for (size_t i = 0; i < bitmap.stride * bitmap.height; i++)
     CHECK(bitmap.pixels[i] == 255);
+
   snr_bitmap_free(&bitmap);
 
   /* An annotated export reports the output limit by its own name at every
@@ -106,12 +144,14 @@ int main(void) {
         result.worst_paired_residual < 0.001);
   snr_buffer full = b;
   b = (snr_buffer){0};
+
   for (size_t limit = 1; limit < full.size; limit++) {
     o.render.limits.maximum_output_bytes = limit;
     CHECK(snr_mark_document_pdf(&marked, source_pdf, sizeof source_pdf, 0,
                                 SIZE_MAX, &o, &b, &e) == SNR_ERR_LIMIT);
     CHECK(!b.bytes && !strcmp(e.message, "output byte limit exceeded"));
   }
+
   o.render.limits.maximum_output_bytes = full.size;
   CHECK(snr_mark_document_pdf(&marked, source_pdf, sizeof source_pdf, 0,
                               SIZE_MAX, &o, &b, &e) == SNR_OK);
@@ -159,6 +199,7 @@ int main(void) {
                              .page_count = 1};
   all_warnings = 0;
   snr_log_install(count_warning, nullptr);
+
   for (int strict = 0; strict < 2; strict++) {
     o.strict = strict;
     CHECK(snr_mark_document_pdf(&handwriting, source_pdf, sizeof source_pdf, 0,
@@ -167,6 +208,7 @@ int main(void) {
           !result.pages_checked_by_pairs);
     snr_buffer_free(&b);
   }
+
   snr_log_silence();
   CHECK(!all_warnings);
   o.strict = false;
@@ -203,6 +245,22 @@ int main(void) {
   snr_bitmap_free(&bitmap);
   CHECK(snr_mark_document_pdf(&large, source_pdf, sizeof source_pdf, 0,
                               SIZE_MAX, &o, &b, &e) == SNR_ERR_LIMIT);
+
+  /* A page wider than the 14400-point limit fails with the dimension limit
+   * itself: the pixel check that follows must not replace that message, even
+   * with a pixel limit the oversized page also exceeds. */
+  char oversized[1024];
+  size_t oversized_size = sized_pdf(oversized, sizeof oversized, 20000, 160);
+  CHECK(oversized_size < sizeof oversized);
+  o.render.limits.maximum_pixels = 1000;
+  CHECK(snr_mark_document_pdf(&handwriting, (const uint8_t*)oversized,
+                              oversized_size, 0, SIZE_MAX, &o, &b,
+                              &e) == SNR_ERR_LIMIT);
+  CHECK(!strcmp(e.message, "source PDF page dimension limit") && !e.index);
+  CHECK(snr_mark_page_bitmap(&handwriting, (const uint8_t*)oversized,
+                             oversized_size, 0, &o, &bitmap,
+                             &e) == SNR_ERR_LIMIT);
+  CHECK(!strcmp(e.message, "source PDF page dimension limit"));
 #else
   CHECK(snr_mark_document_pdf(&n, source_pdf, sizeof source_pdf, 0, SIZE_MAX,
                               &o, &b, &e) == SNR_ERR_UNSUPPORTED);
@@ -213,5 +271,5 @@ int main(void) {
         SNR_ERR_UNSUPPORTED);
 #endif
   CHECK(!b.bytes && !bitmap.pixels);
-  return 0;
+  return snr_test_report("overlay_options");
 }

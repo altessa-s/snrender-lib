@@ -15,28 +15,39 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Growable in-memory byte buffer for a notebook being written. */
 typedef struct file {
+  /* Heap bytes, owned by the file. */
   uint8_t* data;
+  /* Bytes used and bytes allocated. */
   size_t size, capacity;
 } file;
+/* Print the message and exit with status 1. */
 [[noreturn]] static void fail(const char* what) {
   fprintf(stderr, "fuzz_seeds: %s\n", what);
   exit(1);
 }
+/* Append size bytes to the file, growing it as needed. */
 static void append(file* f, const void* data, size_t size) {
   if (f->size + size > f->capacity) {
     size_t capacity = (f->size + size) * 2;
     uint8_t* grown = realloc(f->data, capacity);
+
     if (!grown) fail("out of memory");
+
     f->data = grown;
     f->capacity = capacity;
   }
+
   memcpy(f->data + f->size, data, size);
   f->size += size;
 }
+/* Append value as a little-endian 32-bit integer. */
 static void u32(file* f, uint32_t value) {
   uint8_t bytes[4];
+
   for (size_t i = 0; i < 4; i++) bytes[i] = (uint8_t)(value >> (8 * i));
+
   append(f, bytes, 4);
 }
 /* Every referenced block is a little-endian length and its bytes; the
@@ -50,39 +61,53 @@ static size_t block(file* f, const void* data, size_t size) {
 /* MinGW reads the plain printf archetype as Microsoft's, which has no %zu;
  * the C runtime this is built against does format it. */
 #if defined(__MINGW32__) && !defined(__clang__)
+/* Append printf-formatted text as a block and return its address; the attribute
+ * lets the compiler check the arguments. */
 static size_t text(file* f, const char* format, ...)
     __attribute__((format(gnu_printf, 2, 3)));
 #else
+/* The same declaration for the standard printf archetype. */
 static size_t text(file* f, const char* format, ...)
     __attribute__((format(printf, 2, 3)));
 #endif
+/* Format text, append it as a block and return the block address. */
 static size_t text(file* f, const char* format, ...) {
   char buffer[8192];
   va_list arguments;
   va_start(arguments, format);
   int length = vsnprintf(buffer, sizeof buffer, format, arguments);
   va_end(arguments);
+
   if (length < 0 || (size_t)length >= sizeof buffer) fail("metadata length");
+
   return block(f, buffer, (size_t)length);
 }
+/* Encode a NUL-terminated string as base64 into out; fails if capacity is too
+ * small. */
 static const char* base64(const char* input, char* out, size_t capacity) {
   static const char alphabet[] =
       "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
   const uint8_t* in = (const uint8_t*)input;
   size_t size = strlen(input), j = 0;
+
   if ((size + 2) / 3 * 4 >= capacity) fail("base64 length");
+
   for (size_t i = 0; i < size; i += 3) {
     uint32_t bits = (uint32_t)in[i] << 16;
+
     if (i + 1 < size) bits |= (uint32_t)in[i + 1] << 8;
     if (i + 2 < size) bits |= in[i + 2];
+
     out[j++] = alphabet[(bits >> 18) & 63];
     out[j++] = alphabet[(bits >> 12) & 63];
     out[j++] = i + 1 < size ? alphabet[(bits >> 6) & 63] : '=';
     out[j++] = i + 2 < size ? alphabet[bits & 63] : '=';
   }
+
   out[j] = 0;
   return out;
 }
+/* Append the base64 form of a JSON string as a block and return its address. */
 static size_t base64_block(file* f, const char* json) {
   char encoded[8192];
   return text(f, "%s", base64(json, encoded, sizeof encoded));
@@ -90,29 +115,41 @@ static size_t base64_block(file* f, const char* json) {
 
 /* RATTA_RLE pairs are a palette code and a run length minus one; 0xff marks
  * a 0x4000-pixel block. Runs here never set the high bit otherwise, so no
- * pair depends on its neighbour. Unlisted pixels use the transparent code. */
+ * pair depends on its neighbour. Unlisted pixels use the transparent code.
+ * A run is one stretch of ink in a layer bitmap. */
 typedef struct run {
+  /* First pixel index and pixel count of the run. */
   size_t start, length;
+  /* Palette code of the run's pixels. */
   uint8_t code;
 } run;
+/* Palette code of an untouched pixel. */
 constexpr uint8_t TRANSPARENT = 0x62;
+/* Append RLE pairs covering length pixels of one code. */
 static void emit(file* rle, uint8_t code, size_t length) {
   for (; length >= 0x4000; length -= 0x4000)
     append(rle, (uint8_t[]){code, 0xff}, 2);
+
   for (; length >= 128; length -= 128) append(rle, (uint8_t[]){code, 127}, 2);
+
   if (length) append(rle, (uint8_t[]){code, (uint8_t)(length - 1)}, 2);
 }
+/* Encode ordered runs over a width by height sheet as an RATTA_RLE block and
+ * return its address. */
 static size_t rle_block(file* f, size_t width, size_t height, const run* runs,
                         size_t count) {
   file rle = {0};
   size_t cursor = 0, total = width * height;
+
   for (size_t i = 0; i < count; i++) {
     if (runs[i].start < cursor || runs[i].start + runs[i].length > total)
       fail("ink runs must be ordered and inside the sheet");
+
     emit(&rle, TRANSPARENT, runs[i].start - cursor);
     emit(&rle, runs[i].code, runs[i].length);
     cursor = runs[i].start + runs[i].length;
   }
+
   emit(&rle, TRANSPARENT, total - cursor);
   size_t address = block(f, rle.data, rle.size);
   free(rle.data);
@@ -122,10 +159,14 @@ static size_t rle_block(file* f, size_t width, size_t height, const run* runs,
 static size_t ink_layer(file* f, size_t width, size_t height, size_t top,
                         uint8_t code) {
   run runs[8];
+
   for (size_t i = 0; i < 8; i++)
     runs[i] = (run){(top + i * 3) * width + 100 + i * 40, 400, code};
+
   return rle_block(f, width, height, runs, 8);
 }
+/* Append the metadata of one layer that points at its bitmap block and return
+ * its address. */
 static size_t layer(file* f, const char* name, const char* protocol,
                     size_t bitmap) {
   return text(f,
@@ -133,14 +174,20 @@ static size_t layer(file* f, const char* name, const char* protocol,
               "<LAYERBITMAP:%zu><LAYERVECTORGRAPH:0><LAYERRECOGN:0>",
               protocol, name, bitmap);
 }
+/* Append the first size bytes of payload (at most all of it) as a block. */
 static size_t bytes_block(file* f, const file* payload, size_t size) {
   return block(f, payload->data, size < payload->size ? size : payload->size);
 }
 
+/* Layer addresses and extra metadata of one page. */
 typedef struct page_spec {
+  /* Block addresses of each layer and of the recognition text; zero means
+   * absent. */
   size_t main, layer1, layer2, layer3, background, recognition;
+  /* Extra metadata text appended to the page, or null. */
   const char* extra;
 } page_spec;
+/* Append the metadata of page number from its spec and return its address. */
 static size_t page(file* f, size_t number, const page_spec* p) {
   return text(f,
               "<PAGESTYLE:style_white><MAINLAYER:%zu><LAYER1:%zu><LAYER2:%zu>"
@@ -150,19 +197,26 @@ static size_t page(file* f, size_t number, const page_spec* p) {
               p->recognition, number, p->extra ? p->extra : "");
 }
 
+/* A notebook under construction. */
 typedef struct notebook {
+  /* The file bytes and the footer entries collected so far. */
   file f, footer;
+  /* Device name written to the header. */
   const char* equipment;
 } notebook;
+/* Start a notebook with the 24-byte signature for kind and version. */
 static notebook begin(const char* kind, const char* version,
                       const char* equipment) {
   notebook n = {.equipment = equipment};
   char signature[32];
   snprintf(signature, sizeof signature, "%sSN_FILE_VER_%s", kind, version);
+
   if (strlen(signature) != 24) fail("signature length");
+
   append(&n.f, signature, 24);
   return n;
 }
+/* Add a footer entry named by the format with a and b, pointing at address. */
 static void key(notebook* n, const char* format, size_t a, size_t b,
                 size_t address) {
   char name[64], entry[96];
@@ -186,8 +240,11 @@ static file finish(notebook* n, const char* header_extra) {
   return n->f;
 }
 
+/* Width of the smallest real sheet in pixels. */
 constexpr size_t W = 1404;
+/* Height of the smallest real sheet in pixels. */
 constexpr size_t H = 1872;
+/* Layer table metadata naming five layers with layer 2 hidden. */
 static const char layer_table[] =
     "<LAYERINFO:[{\"layerId\"#3,\"name\"#\"Layer 3\",\"isVisible\"#true},"
     "{\"layerId\"#2,\"name\"#\"Layer 2\",\"isVisible\"#false},"
@@ -233,12 +290,14 @@ static file links(void) {
   notebook n = begin("note", "20230015", "A6X");
   size_t blank =
       layer(&n.f, "BGLAYER", "RATTA_RLE", rle_block(&n.f, W, H, nullptr, 0));
+
   for (size_t i = 1; i <= 3; i++) {
     page_spec p = {.main = layer(&n.f, "MAINLAYER", "RATTA_RLE",
                                  ink_layer(&n.f, W, H, 100 * i, 0x61)),
                    .background = blank};
     key(&n, "PAGE%zu", i, 0, page(&n.f, i, &p));
   }
+
   static const struct {
     size_t page;
     int kind, direction;
@@ -257,6 +316,7 @@ static file links(void) {
       {2, 4, 0, "HTTP://EXAMPLE.COM/upper", "none", "none", "1300,1800,400,400",
        0},
       {3, 0, 0, "/note/seed.note", "Fseed", "P1", "-50,-50,100,100", 0}};
+
   for (size_t i = 0; i < sizeof specs / sizeof *specs; i++) {
     char target[256], shown[64];
     size_t address = text(
@@ -270,17 +330,20 @@ static file links(void) {
         base64("\xef\xbb\xbflink", shown, sizeof shown));
     key(&n, "LINKO_%04zu%010zu", specs[i].page, i, address);
   }
+
   return finish(&n, nullptr);
 }
 /* Nested headings across pages, on the legacy palette's format version. */
 static file outline(void) {
   notebook n = begin("note", "20220011", "A5X");
   static const int levels[] = {1, 2, 3, 1, 2, 2};
+
   for (size_t i = 1; i <= 4; i++) {
     page_spec p = {.main = layer(&n.f, "MAINLAYER", "RATTA_RLE",
                                  ink_layer(&n.f, W, H, 50 * i, 0x61))};
     key(&n, "PAGE%zu", i, 0, page(&n.f, i, &p));
   }
+
   for (size_t i = 0; i < sizeof levels / sizeof *levels; i++) {
     size_t address =
         text(&n.f,
@@ -290,13 +353,16 @@ static file outline(void) {
              i, levels[i], 100 + i * 100, 100 + i * 100);
     key(&n, "TITLE_%04zu%010zu", i / 2 + 1, i, address);
   }
+
   return finish(&n, nullptr);
 }
 /* Words in several scripts, a control character, an empty word and boxes
  * that are inverted or outside the sheet. Boxes are in millimetres. The JSON
  * spelling differs from the parsed label only where JSON escapes. */
 static const struct seed_word {
+  /* Word text as written in the JSON and as parsed back. */
   const char *json, *label;
+  /* Box left, top and width in millimetres. */
   int x, y, width;
 } seed_words[] = {
     {"Hello", "Hello", 10, 10, 20},
@@ -320,26 +386,33 @@ static const struct seed_word {
     {"", "", 70, 30, 5},
     {"inverted", "inverted", 90, 40, -20},
     {"outside", "outside", 500, 500, 20}};
+/* Number of entries in seed_words. */
 constexpr size_t SEED_WORDS = sizeof seed_words / sizeof *seed_words;
+/* A page with a recognition element of the seed words and a diagram element. */
 static file recognition(void) {
   notebook n = begin("note", "20230015", "N6");
   char json[4096];
   size_t used = (size_t)snprintf(
       json, sizeof json,
       "{\"elements\":[{\"type\":\"Text\",\"label\":\"mixed\",\"words\":[");
+
   for (size_t i = 0; i < SEED_WORDS; i++) {
     int length = snprintf(json + used, sizeof json - used,
                           "%s{\"label\":\"%s\",\"bounding-box\":{\"x\":%d,"
                           "\"y\":%d,\"width\":%d,\"height\":5}}",
                           i ? "," : "", seed_words[i].json, seed_words[i].x,
                           seed_words[i].y, seed_words[i].width);
+
     if (length < 0 || (size_t)length >= sizeof json - used)
       fail("recognition length");
+
     used += (size_t)length;
   }
+
   if (snprintf(json + used, sizeof json - used,
                "]},{\"type\":\"Diagram\",\"label\":\"shape\"}]}") < 0)
     fail("recognition length");
+
   page_spec p = {.main = layer(&n.f, "MAINLAYER", "RATTA_RLE",
                                ink_layer(&n.f, W, H, 150, 0x61)),
                  .recognition = base64_block(&n.f, json)};
@@ -349,11 +422,13 @@ static file recognition(void) {
 /* A document mark: transparent default background and a highlight table. */
 static file mark(bool overlay) {
   notebook n = begin("mark", "20230015", "N6");
+
   for (size_t i = 1; i <= 2; i++) {
     page_spec p = {.main = layer(&n.f, "MAINLAYER", "RATTA_RLE",
                                  ink_layer(&n.f, W, H, 400 * i, 0x67))};
     key(&n, "PAGE%zu", i, 0, page(&n.f, i, &p));
   }
+
   char header[64];
   snprintf(
       header, sizeof header, "<HIGHLIGHTINFO:%zu>",
@@ -392,25 +467,34 @@ static file pages(void) {
                      .extra = "<PAGEMACHINETYPE:A5X>"},
                     {.extra = "<LAYERSEQ:MAINLAYER>"}};
   p[4].background = blank;
+
   for (size_t i = 0; i < 5; i++)
     key(&n, "PAGE%zu", i + 1, 0, page(&n.f, i + 1, p + i));
+
   return finish(&n, nullptr);
 }
 
+/* Read a whole file; exits if it cannot be read or is empty. */
 static file load(const char* path) {
   file f = {0};
   FILE* in = fopen(path, "rb");
+
   if (!in) fail("cannot open image");
+
   uint8_t buffer[4096];
+
   for (size_t read; (read = fread(buffer, 1, sizeof buffer, in));)
     append(&f, buffer, read);
+
   if (ferror(in) || fclose(in) || !f.size) fail("cannot read image");
+
   return f;
 }
 /* Each seed must parse, through the reader's model, into exactly what it was
  * written to cover, or the corpus would silently stop covering it after a
  * format change in the generator or the reader. */
 static const char* checking = "";
+/* Exit with the seed name and expression when x is false. */
 #define EXPECT(x)                                            \
   do {                                                       \
     if (!(x)) {                                              \
@@ -419,14 +503,17 @@ static const char* checking = "";
     }                                                        \
   } while (0)
 
+/* True if s holds exactly the C string text. */
 static bool equal(sn_string s, const char* text) {
   return s.data && s.length == strlen(text) && !memcmp(s.data, text, s.length);
 }
+/* The page's layer with the given name, which must exist and have a bitmap. */
 static const sn_layer* named(const sn_page* p, sn_layer_name name) {
   const sn_layer* l = sn_page_layer(p, name);
   EXPECT(l && l->bitmap);
   return l;
 }
+/* Check the page sheet size. */
 static void sheet(const sn_page* p, double width, double height) {
   EXPECT(p->size.width == width && p->size.height == height);
 }
@@ -434,6 +521,7 @@ static void sheet(const sn_page* p, double width, double height) {
 static void dimensions(const sn_bitmap* b, size_t* width, size_t* height) {
   const uint8_t* d = b->bytes.data;
   size_t n = b->bytes.size;
+
   *width = *height = 0;
   if (b->encoding == SN_ENCODING_PNG && n >= 24) {
     *width =
@@ -442,30 +530,38 @@ static void dimensions(const sn_bitmap* b, size_t* width, size_t* height) {
         (size_t)d[20] << 24 | (size_t)d[21] << 16 | (size_t)d[22] << 8 | d[23];
     return;
   }
+
   for (size_t i = 2; b->encoding == SN_ENCODING_JPEG && i + 9 <= n;) {
     if (d[i] != 0xff) return;
+
     uint8_t marker = d[i + 1];
+
     if (marker >= 0xc0 && marker <= 0xcf && marker != 0xc4 && marker != 0xc8 &&
         marker != 0xcc) {
       *height = (size_t)d[i + 5] << 8 | d[i + 6];
       *width = (size_t)d[i + 7] << 8 | d[i + 8];
       return;
     }
+
     i += 2 + ((size_t)d[i + 2] << 8 | d[i + 3]);
   }
 }
 
+/* Check the layers seed parsed as five layers with the visibility table. */
 static void expect_layers(const sn_notebook* n) {
   EXPECT(n->page_count == 1 && n->pages[0].layer_count == 5);
   const sn_page* p = n->pages;
   sheet(p, W, H);
   EXPECT(p->layer_info_count == 5);
+
   for (int name = SN_LAYER_MAIN; name <= SN_LAYER_BACKGROUND; name++) {
     const sn_layer* l = named(p, (sn_layer_name)name);
     EXPECT(l->bitmap->encoding == SN_ENCODING_RATTA_RLE && l->is_stacked);
     EXPECT(l->is_visible == (name != SN_LAYER_2));
   }
 }
+/* Check the images seed parsed with its PNG, JPEG, truncated PNG and RLE layers
+ * at the source sizes. */
 static void expect_images(const sn_notebook* n, const file* png,
                           const file* jpeg) {
   EXPECT(n->page_count == 1 && n->pages[0].layer_count == 4);
@@ -487,9 +583,12 @@ static void expect_images(const sn_notebook* n, const file* png,
   dimensions(background->bitmap, &width, &height);
   EXPECT(width == 50 && height == 30);
 }
+/* Check the links seed parsed into four web, five internal and one back link
+ * with the targets written. */
 static void expect_links(const sn_notebook* n) {
   EXPECT(n->page_count == 3 && n->link_count == 9 && !n->title_count);
   size_t web = 0, internal = 0, back = 0;
+
   for (size_t i = 0; i < n->link_count; i++) {
     const sn_link* l = n->links + i;
     EXPECT(!l->rect.is_null && l->page_number >= 1 && l->page_number <= 3);
@@ -497,6 +596,7 @@ static void expect_links(const sn_notebook* n) {
     internal += l->kind == 0;
     back += l->direction == 1;
   }
+
   EXPECT(web == 4 && internal == 5 && back == 1);
   EXPECT(equal(n->links[0].url, "https://example.com/a?b=(c)"));
   EXPECT(equal(n->links[2].url, "javascript:alert(1)"));
@@ -507,34 +607,45 @@ static void expect_links(const sn_notebook* n) {
   EXPECT(n->links[7].rect.x == 1300 && n->links[8].rect.x == -50);
   EXPECT(equal(n->file_id, "Fseed") && equal(n->pages[1].id, "P2"));
 }
+/* Check the outline seed parsed into six titles on four pages with their
+ * levels. */
 static void expect_outline(const sn_notebook* n) {
   static const int64_t levels[] = {1, 2, 3, 1, 2, 2},
                        pages[] = {1, 1, 2, 2, 3, 3};
   EXPECT(n->page_count == 4 && n->title_count == 6);
   EXPECT(n->equipment == SN_EQUIPMENT_A5X && n->format_version == 20220011);
+
   for (size_t i = 0; i < 6; i++)
     EXPECT(n->titles[i].level == levels[i] &&
            n->titles[i].page_number == pages[i]);
 }
+/* Check the recognition seed parsed into its text and diagram elements and
+ * every word. */
 static void expect_recognition(const sn_notebook* n) {
   EXPECT(n->page_count == 1 && n->pages[0].recognition);
   const sn_recognition* r = n->pages[0].recognition;
   EXPECT(r->element_count == 2 && equal(r->elements[1].kind, "Diagram"));
   const sn_element* text = r->elements;
   EXPECT(equal(text->kind, "Text") && text->word_count == SEED_WORDS);
+
   for (size_t i = 0; i < SEED_WORDS; i++) {
     EXPECT(equal(text->words[i].label, seed_words[i].label));
     EXPECT(text->words[i].box.x == seed_words[i].x &&
            text->words[i].box.width == seed_words[i].width);
   }
 }
+/* Check the mark seed parsed as a mark with its highlight on the expected
+ * pages. */
 static void expect_mark(const sn_notebook* n) {
   EXPECT(n->kind == SN_KIND_MARK && n->page_count == 2);
   EXPECT(n->highlight_count == 1 && n->highlights[0].rect_count == 1);
   EXPECT(equal(n->highlights[0].comment, "note"));
+
   for (size_t i = 0; i < 2; i++)
     EXPECT(named(n->pages + i, SN_LAYER_MAIN)->is_visible);
 }
+/* Check the pages seed parsed with its sheet sizes, orientation, device
+ * override and layerless page. */
 static void expect_pages(const sn_notebook* n) {
   EXPECT(n->page_count == 5 && n->equipment == SN_EQUIPMENT_A6X);
   const sn_page* p = n->pages;
@@ -549,21 +660,32 @@ static void expect_pages(const sn_notebook* n) {
          !p[4].layers[0].is_visible);
 }
 
+/* Which seed a file is, and so which expect_ function validates it. */
 typedef enum seed {
+  /* Layer keys and palettes. */
   LAYERS,
+  /* PNG and JPEG layers. */
   IMAGES,
+  /* Web and internal links. */
   LINKS,
+  /* Nested titles. */
   OUTLINE,
+  /* Recognition words. */
   RECOGNITION,
+  /* Highlight marks. */
   MARK,
+  /* Pages with unusual sheets and layers. */
   PAGES
 } seed;
+/* Parse the seed back, check it with its expect_ function, then write it to
+ * directory/name. */
 static void save(const char* directory, const char* name, file f, seed kind,
                  const file* png, const file* jpeg) {
   checking = name;
   sn_notebook* n = nullptr;
   EXPECT(sn_parse_notebook(f.data, f.size, &n, nullptr) == SN_OK);
   EXPECT(!n->skipped_pages);
+
   switch (kind) {
     case LAYERS:
       expect_layers(n);
@@ -587,22 +709,30 @@ static void save(const char* directory, const char* name, file f, seed kind,
       expect_pages(n);
       break;
   }
+
   sn_notebook_free(n);
   bool ok;
   char path[4096];
   snprintf(path, sizeof path, "%s/%s", directory, name);
   FILE* out = fopen(path, "wb");
+
   if (!out) fail(path);
+
   ok = fwrite(f.data, 1, f.size, out) == f.size;
+
   if (fclose(out) || !ok) fail(path);
+
   free(f.data);
 }
 
+/* Write every seed notebook to the output directory from the PNG and JPEG layer
+ * files. */
 int main(int argc, char** argv) {
   if (argc != 4) {
     fprintf(stderr, "usage: %s directory layer.png layer.jpg\n", argv[0]);
     return 2;
   }
+
   file png = load(argv[2]), jpeg = load(argv[3]);
   save(argv[1], "seed-layers.note", layers(), LAYERS, &png, &jpeg);
   save(argv[1], "seed-images.note", images(&png, &jpeg), IMAGES, &png, &jpeg);

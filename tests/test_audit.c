@@ -6,13 +6,11 @@
 
 #include "../src/pdf/snr_pdf_edit.h"
 #include "source_pdf.h"
-#define CHECK(x)                                      \
-  do {                                                \
-    if (!(x)) {                                       \
-      fprintf(stderr, "line %d: %s\n", __LINE__, #x); \
-      return 1;                                       \
-    }                                                 \
-  } while (0)
+/* A failed CHECK returns 1 from the enclosing test function. */
+#define SNR_TEST_ON_FAILURE return 1
+#include "snr_test.h"
+
+/* Output callback that only counts how many times it is called. */
 static snr_status collect(void* context, const uint8_t* bytes, size_t size) {
   size_t* calls = context;
   (void)bytes;
@@ -20,11 +18,17 @@ static snr_status collect(void* context, const uint8_t* bytes, size_t size) {
   (*calls)++;
   return SNR_OK;
 }
+/* Cancel callback that reports true on its third call. */
 static bool cancel(void* context) { return ++*(size_t*)context == 3; }
+/* Cancel callback that reports true once its counter reaches zero. */
 static bool countdown(void* context) { return --*(size_t*)context == 0; }
+/* Store n as a big-endian 32-bit integer. */
 static void be32(uint8_t* b, uint32_t n) {
   for (unsigned i = 0; i < 4; i++) b[i] = (uint8_t)(n >> (24 - i * 8));
 }
+/* Image paths: oversize recognition words, background compositing at half
+ * alpha, cancellation inside large PNG and JPEG chunks, and SVG output
+ * batching. */
 static int images(void) {
   sn_word word = {.label = {.data = "x", .length = 65537}};
   sn_element element = {.words = &word, .word_count = 1};
@@ -56,10 +60,12 @@ static int images(void) {
   sn_layer layers[2] = {{.bitmap = &image, .is_visible = true},
                         {.bitmap = &image, .is_visible = true}};
   page.layers = layers;
+
   for (unsigned background = 0; background < 2; background++) {
     page.layer_count = background ? 1 : 2;
     o.has_background = background != 0;
     o.background = (snr_color){1, 1, 1, 128.0 / 255};
+
     for (unsigned scale = 0; scale < 2; scale++) {
       o.scale = scale ? 0.5 : 1;
       CHECK(snr_page_raster(&book, 0, &o, &raster, nullptr) == SNR_OK);
@@ -70,6 +76,7 @@ static int images(void) {
       snr_bitmap_free(&bitmap);
     }
   }
+
   o = snr_options_default();
   o.limits.maximum_work = 20; /* dimensions fit, encoded image does not */
   CHECK(snr_page_bitmap(&book, 0, &o, &bitmap, nullptr) == SNR_ERR_LIMIT);
@@ -116,10 +123,12 @@ static int images(void) {
   /* Incompressible pixels make batching observable across multiple flushes. */
   uint8_t pixels[256 * 256 * 4];
   uint32_t random = 1;
+
   for (size_t i = 0; i < sizeof pixels; i++) {
     random = random * 1664525u + 1013904223u;
     pixels[i] = i % 4 == 3 ? 255 : (uint8_t)(random >> 24);
   }
+
   source = (snr_bitmap){
       .pixels = pixels, .width = 256, .height = 256, .stride = 1024};
   calls = 0;
@@ -135,15 +144,18 @@ static int signature_graphs(void) {
   const char* fields[] = {
       "[4 0 R 99 0 R]", "[4 0 R 5 0 R]",     "[4 0 R]", "[4 0 R 4 0 R]",
       "[4 0 R 5 1 R]",  "[4 0 R 0 65535 R]", "[4 0 R]"};
+
   for (size_t test = 0; test < sizeof fields / sizeof *fields; test++) {
     char source[16384];
     size_t offsets[85] = {0};
     size_t total = test == 3 ? 43 : test == 6 ? 84 : 5;
     size_t used = (size_t)snprintf(source, sizeof source, "%%PDF-1.4\n");
+
     for (size_t id = 1; id <= total; id++) {
       offsets[id] = used;
       used += (size_t)snprintf(source + used, sizeof source - used,
                                "%zu 0 obj\n", id);
+
       if (id == 1)
         used += (size_t)snprintf(source + used, sizeof source - used,
                                  "<< /Type /Catalog /Pages 2 0 R /AcroForm "
@@ -166,15 +178,19 @@ static int signature_graphs(void) {
                                      ? "<< /FT /Sig /Kids [4 0 R] >>"
                                  : id == 5 && test == 1 ? "garbage"
                                                         : "<< /FT /Sig >>");
+
       used +=
           (size_t)snprintf(source + used, sizeof source - used, "\nendobj\n");
     }
+
     size_t xref = used;
     used += (size_t)snprintf(source + used, sizeof source - used,
                              "xref\n0 %zu\n0000000000 65535 f \n", total + 1);
+
     for (size_t id = 1; id <= total; id++)
       used += (size_t)snprintf(source + used, sizeof source - used,
                                "%010zu 00000 n \n", offsets[id]);
+
     used += (size_t)snprintf(source + used, sizeof source - used,
                              "trailer\n<< /Size %zu /Root 1 0 R >>\n"
                              "startxref\n%zu\n%%%%EOF\n",
@@ -204,6 +220,7 @@ static int signature_graphs(void) {
                         &signatures, nullptr) == SNR_ERR_CANCELLED);
     CHECK(!pages && !calls);
   }
+
   return 0;
 }
 /* Many xref type-2 fields share a truncated Flate object stream. Decoded
@@ -228,7 +245,9 @@ static int damaged_object_stream(void) {
   offsets[1] = used;
   APPEND(
       "1 0 obj\n<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R ");
+
   for (size_t i = 0; i < FIELDS; i++) APPEND("%zu 0 R ", i + 7);
+
   APPEND("] >> >>\nendobj\n");
   offsets[2] = used;
   APPEND("2 0 obj\n<< /Type /Pages /Count 1 /Kids [3 0 R] >>\nendobj\n");
@@ -252,6 +271,7 @@ static int damaged_object_stream(void) {
       "6 0 obj\n<< /Type /XRef /Size %d /Root 1 0 R /W [1 4 4] /Length %d "
       ">>\nstream\n",
       TOTAL, TOTAL * 9);
+
   for (size_t id = 0; id < TOTAL; id++) {
     source[used++] = id == 0 ? 0 : id < 7 ? 1 : 2;
     be32(source + used, id < 7 ? (uint32_t)offsets[id] : 5);
@@ -259,6 +279,7 @@ static int damaged_object_stream(void) {
     be32(source + used, id == 0 ? 65535 : id < 7 ? 0 : (uint32_t)(id - 7));
     used += 4;
   }
+
   APPEND("\nendstream\nendobj\nstartxref\n%zu\n%%%%EOF\n", offsets[6]);
 #undef APPEND
   CHECK(used < capacity);
@@ -283,6 +304,8 @@ static int damaged_object_stream(void) {
   return 0;
 }
 
+/* PDF editing: page geometry, signature fields and appearances of a hand-built
+ * file, and one budget shared between inspection and text extraction. */
 static int pdf(void) {
   char source[4096];
   size_t offsets[9] = {0};
@@ -297,17 +320,21 @@ static int pdf(void) {
       ("<< /Type /XObject /Subtype /Form /BBox [5000 5000 5001 5001] /Length 0 "
        ">>\nstream\n\nendstream"),
       "<< /Parent 5 0 R >>"};
+
   for (size_t i = 1; i <= 8; i++) {
     offsets[i] = used;
     used += (size_t)snprintf(source + used, sizeof source - used,
                              "%zu 0 obj\n%s\nendobj\n", i, objects[i - 1]);
   }
+
   size_t xref = used;
   used += (size_t)snprintf(source + used, sizeof source - used,
                            "xref\n0 9\n0000000000 65535 f \n");
+
   for (size_t i = 1; i <= 8; i++)
     used += (size_t)snprintf(source + used, sizeof source - used,
                              "%010zu 00000 n \n", offsets[i]);
+
   used += (size_t)snprintf(
       source + used, sizeof source - used,
       "trailer\n<< /Size 9 /Root 1 0 R >>\nstartxref\n%zu\n%%%%EOF\n", xref);
@@ -349,6 +376,9 @@ static int pdf(void) {
   snr_buffer_free(&extracted);
   return 0;
 }
+/* Run every audit test and return nonzero if one fails. */
 int main(void) {
-  return images() || signature_graphs() || damaged_object_stream() || pdf();
+  int failed =
+      images() || signature_graphs() || damaged_object_stream() || pdf();
+  return failed | snr_test_report("audit");
 }

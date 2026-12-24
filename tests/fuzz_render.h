@@ -19,6 +19,7 @@ constexpr uint32_t FUZZ_OPERATIONS = 10;
  * FUZZ_OVERLAY_OPERATIONS of the selector without its top bit. The replay
  * tests name overlay operation k with FUZZ_OVERLAY_SELECTOR + k. */
 constexpr uint32_t FUZZ_OVERLAY_SELECTOR = 0x80000000u;
+/* Number of overlay operations the selector chooses between. */
 constexpr uint32_t FUZZ_OVERLAY_OPERATIONS = 6;
 /* Inputs above the nightly -max_len are ignored rather than parsed, so a
  * different command line cannot make one execution unexpectedly expensive. */
@@ -28,5 +29,7 @@ constexpr size_t FUZZ_MAXIMUM_INPUT = 8388608;
 uint32_t fuzz_selector(const uint8_t* data, size_t size);
 /* Run one selected operation. Returns zero; violated API contracts abort. */
 int fuzz_render(const uint8_t* data, size_t size, uint32_t selector);
+/* libFuzzer entry point: runs fuzz_render with the hash of the input as
+ * selector. */
 int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size);
 #endif

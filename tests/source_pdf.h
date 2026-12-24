@@ -6,6 +6,7 @@
  * of fuzzed marks; the fuzz_pdf target seeds its corpus with it. */
 #ifndef SNR_TEST_SOURCE_PDF_H
 #define SNR_TEST_SOURCE_PDF_H
+/* Bytes of the fixed one-page source PDF. */
 static const uint8_t source_pdf[] = {
     37,  80,  68,  70,  45,  49,  46,  51,  10,  37,  226, 227, 207, 211, 10,
     49,  32,  48,  32,  111, 98,  106, 10,  60,  60,  10,  47,  80,  114, 111,

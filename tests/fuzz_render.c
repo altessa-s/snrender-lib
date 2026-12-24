@@ -25,18 +25,33 @@
     }                                                                   \
   } while (0)
 
+/* Sentinel for a cancel or failure point that is never reached. */
 constexpr uint32_t NEVER = UINT32_MAX;
+/* Error code preset before a call to prove a successful call leaves the error
+ * alone. */
 constexpr snr_status UNTOUCHED = (snr_status)0x7fffffffu;
 
+/* Limit profiles: normal limits, a tight work or output budget, or a tight
+ * pixel budget. */
 typedef enum profile { STANDARD, TIGHT_WORK, TIGHT_PIXELS } profile;
+/* Options and call shape decoded from a selector. */
 typedef struct choice {
+  /* Index of the entry point to call. */
   uint32_t operation;
+  /* Page number passed to the operation. */
   size_t page;
+  /* Render scale. */
   double scale;
+  /* Recognition overlay, strict image decoding and strict overlay mode flags.
+   */
   bool recognition, strict_images, title;
+  /* Limit profile to apply. */
   profile limits;
+  /* Page count for range operations; zero is the invalid range. */
   size_t count;
+  /* Background mode, cancel callback call count and sink failure byte count. */
   uint32_t background, cancel_after, fail_after;
+  /* Drawn byte count used by the tight output limit and the failing sink. */
   size_t stop_at;
 } choice;
 
@@ -48,7 +63,9 @@ static size_t byte_count(uint32_t selector) {
   uint32_t h = selector * 2654435761u;
   h ^= h >> 15;
   uint32_t band = h % 17, r = h / 17;
+
   if (!band) return 1;
+
   size_t low = (size_t)1 << (band - 1);
   return low + r % (low + 1);
 }
@@ -119,29 +136,41 @@ static snr_limits limits(profile p, size_t stop_at) {
  * listed status, SNR_ERR_UNSUPPORTED included, is produced by the library on
  * some fuzzed input. */
 constexpr snr_status REFUSED = (snr_status)0x52454655u;
+/* Output sink state that counts bytes and refuses past a limit. */
 typedef struct sink {
+  /* Bytes accepted so far and the byte count after which writes fail. */
   size_t written, fail_after;
+  /* Set once the sink has refused a write. */
   bool failed;
 } sink;
+/* Output callback: accepts bytes until fail_after would be exceeded, then
+ * returns REFUSED. */
 static snr_status write_bytes(void* context, const uint8_t* bytes,
                               size_t size) {
   sink* s = context;
   FUZZ_CHECK(bytes && size && !s->failed);
+
   if (s->fail_after != NEVER && size > s->fail_after - s->written) {
     s->failed = true;
     return REFUSED;
   }
+
   s->written += size;
   return SNR_OK;
 }
+/* Cancel callback state. */
 typedef struct counter {
+  /* Calls made so far and the count after which cancel reports true. */
   uint32_t calls, limit;
 } counter;
+/* Cancel callback: true once the call count reaches the limit. */
 static bool cancel(void* context) {
   counter* c = context;
   return c->limit != NEVER && c->calls++ >= c->limit;
 }
+/* Progress callback state. */
 typedef struct progress_state {
+  /* Next completed count expected and the total reported. */
   size_t next, total;
 } progress_state;
 /* PDF progress reports zero first, then each completed page in order. */
@@ -152,32 +181,42 @@ static void progress(void* context, size_t completed, size_t total) {
   p->total = total;
   p->next++;
 }
+/* Log callback that checks level and message are well formed. */
 static void log_sink(snr_log_level level, const char* message, void* context) {
   (void)context;
   FUZZ_CHECK(level == SNR_LOG_DEBUG || level == SNR_LOG_ERROR ||
              level == SNR_LOG_WARNING);
   FUZZ_CHECK(message && strlen(message) < 4096);
 }
+/* True if all size bytes at value are zero. */
 static bool zero(const void* value, size_t size) {
   const uint8_t* bytes = value;
+
   for (size_t i = 0; i < size; i++)
     if (bytes[i]) return false;
+
   return true;
 }
+/* Check a result buffer: zeroed on failure, otherwise within the output limit
+ * and starting with prefix. */
 static void check_buffer(snr_status s, const snr_buffer* b,
                          const snr_options* o, const char* prefix) {
   if (s) {
     FUZZ_CHECK(zero(b, sizeof *b));
     return;
   }
+
   FUZZ_CHECK(b->bytes && b->size >= strlen(prefix));
   FUZZ_CHECK(b->size <= o->limits.maximum_output_bytes);
   FUZZ_CHECK(!memcmp(b->bytes, prefix, strlen(prefix)));
 }
 
+/* Hash of the input bytes (FNV-1a folded to 32 bits) used as the selector. */
 uint32_t fuzz_selector(const uint8_t* data, size_t size) {
   uint64_t h = 14695981039346656037u;
+
   for (size_t i = 0; i < size; i++) h = (h ^ data[i]) * 1099511628211u;
+
   return (uint32_t)(h ^ (h >> 32));
 }
 
@@ -211,6 +250,7 @@ static void overlay(const sn_notebook* n, uint32_t selector) {
   size_t size = sizeof source_pdf;
   size_t count = c.count == SIZE_MAX ? SIZE_MAX : 1;
   snr_status s;
+
   switch (operation) {
     case 0:
       s = snr_mark_document_pdf(n, pdf, size, 0, count, &o, &buffer, &e);
@@ -236,13 +276,16 @@ static void overlay(const sn_notebook* n, uint32_t selector) {
       s = snr_mark_page_has_annotations(n, c.page, &annotated, &e);
       break;
   }
+
   FUZZ_CHECK((s <= SNR_ERR_CANCELLED || (streamed && s == REFUSED)) &&
              snr_status_string(s));
+
   if (s) {
     FUZZ_CHECK(e.code == s && memchr(e.message, 0, sizeof e.message));
   } else {
     FUZZ_CHECK(e.code == UNTOUCHED);
   }
+
   if (streamed) {
     FUZZ_CHECK(s || (!stream.failed && stream.written));
     FUZZ_CHECK(!stream.failed || s == REFUSED ||
@@ -250,11 +293,13 @@ static void overlay(const sn_notebook* n, uint32_t selector) {
     FUZZ_CHECK(s != REFUSED ||
                (stream.failed && !strcmp(e.message, "output callback failed")));
   }
+
   if (operation == 2)
     FUZZ_CHECK(s ? zero(&bitmap, sizeof bitmap)
                  : bitmap.pixels &&
                        bitmap.width == (size_t)ceil(120 * c.scale) &&
                        bitmap.height == (size_t)ceil(160 * c.scale));
+
   /* The result keeps its ABI and reports residuals as non-negative. */
   FUZZ_CHECK(result.abi_version == SNR_OVERLAY_RESULT_ABI &&
              !(result.worst_paired_residual < 0) &&
@@ -274,7 +319,9 @@ static int fuzz_drawing(const uint8_t* data, size_t size, uint32_t selector) {
   parse.limits.max_work = 16777216;
   parse.limits.max_tiles_per_layer = 2048;
   spd_drawing* d = nullptr;
+
   if (spd_open(data, size, &parse, &d, nullptr) != SPD_OK) return 0;
+
   snr_spd_options o = snr_spd_options_default();
   o.render.scale = .125;
   o.render.limits.maximum_pixels = 1048576;
@@ -290,6 +337,7 @@ static int fuzz_drawing(const uint8_t* data, size_t size, uint32_t selector) {
   snr_bitmap bitmap = {0};
   snr_error e = {.code = UNTOUCHED};
   snr_status status;
+
   switch (selector % 4) {
     case 0:
       status = snr_spd_png(d, &o, &b, &e);
@@ -304,6 +352,7 @@ static int fuzz_drawing(const uint8_t* data, size_t size, uint32_t selector) {
       status = snr_spd_bitmap(d, &o, &bitmap, &e);
       break;
   }
+
   FUZZ_CHECK(status <= SNR_ERR_CANCELLED);
   FUZZ_CHECK(status ? e.code == status && !b.bytes && !bitmap.pixels
                     : e.code == UNTOUCHED);
@@ -314,16 +363,21 @@ static int fuzz_drawing(const uint8_t* data, size_t size, uint32_t selector) {
 }
 #endif
 
+/* Decode the selector, parse the input as a notebook and run the chosen render
+ * operation; checks API contracts. */
 int fuzz_render(const uint8_t* data, size_t size, uint32_t selector) {
 #ifdef SNR_FUZZ_SPD
   if (size >= 16 && !memcmp(data, "SQLite format 3", 15))
     return fuzz_drawing(data, size, selector);
 #endif
   if (size > FUZZ_MAXIMUM_INPUT) return 0;
+
   FUZZ_CHECK(snr_version());
   snr_log_install(log_sink, nullptr);
   sn_notebook* n = nullptr;
+
   if (sn_parse_notebook(data, size, &n, nullptr) != SN_OK) return 0;
+
   choice c = decode(selector);
   /* A notebook without readable pages still reaches argument validation. */
   size_t page = n->page_count ? c.page % n->page_count : 0;
@@ -342,7 +396,9 @@ int fuzz_render(const uint8_t* data, size_t size, uint32_t selector) {
   o.cancel_context = &cancelled;
   o.progress = progress;
   o.progress_context = &reported;
+
   if (c.title) o.title = "Info (BT) \\ <FFFF> % /Type /Page \xc3\xa9";
+
   sink stream = {.fail_after = c.fail_after};
   snr_output output = {SNR_OUTPUT_ABI, sizeof output, write_bytes, &stream};
   snr_error e = {.code = UNTOUCHED};
@@ -352,8 +408,10 @@ int fuzz_render(const uint8_t* data, size_t size, uint32_t selector) {
   snr_buffer buffer = {0};
   bool streamed = false;
   size_t count = c.count;
+
   if (count != SIZE_MAX && page < n->page_count && count > n->page_count - page)
     count = n->page_count - page;
+
   switch (c.operation) {
     case 0:
       s = snr_page_bitmap(n, page, &o, &bitmap, &e);
@@ -396,13 +454,16 @@ int fuzz_render(const uint8_t* data, size_t size, uint32_t selector) {
     default:
       abort();
   }
+
   FUZZ_CHECK((s <= SNR_ERR_CANCELLED || (streamed && s == REFUSED)) &&
              snr_status_string(s));
+
   if (s) {
     FUZZ_CHECK(e.code == s && memchr(e.message, 0, sizeof e.message));
   } else {
     FUZZ_CHECK(e.code == UNTOUCHED);
   }
+
   if (streamed) {
     FUZZ_CHECK(s || (!stream.failed && stream.written));
     /* A refused write is returned unchanged unless the library had already
@@ -414,12 +475,15 @@ int fuzz_render(const uint8_t* data, size_t size, uint32_t selector) {
     FUZZ_CHECK(s != REFUSED ||
                (stream.failed && !strcmp(e.message, "output callback failed")));
   }
+
   /* Success implies a valid page, so its size predicts the output sides. */
   size_t width = 0, height = 0;
+
   if (!s && c.operation < 2) {
     width = (size_t)ceil(n->pages[page].size.width * c.scale);
     height = (size_t)ceil(n->pages[page].size.height * c.scale);
   }
+
   if (c.operation == 0)
     FUZZ_CHECK(s ? zero(&bitmap, sizeof bitmap)
                  : bitmap.pixels && bitmap.width == width &&
@@ -428,18 +492,22 @@ int fuzz_render(const uint8_t* data, size_t size, uint32_t selector) {
     FUZZ_CHECK(s ? zero(&raster, sizeof raster)
                  : raster.gray && raster.alpha && raster.width == width &&
                        raster.height == height);
+
   snr_bitmap_free(&bitmap);
   snr_raster_free(&raster);
   snr_buffer_free(&buffer);
   FUZZ_CHECK(!bitmap.pixels && !raster.gray && !buffer.bytes);
+
   /* A mark also goes through one overlay operation, after and independently
    * of the operation above, so every input keeps that operation's share. */
   if (n->kind == SN_KIND_MARK) overlay(n, selector & ~FUZZ_OVERLAY_SELECTOR);
+
   snr_log_silence();
   sn_notebook_free(n);
   return 0;
 }
 
+/* libFuzzer entry point: run fuzz_render with the input hash as selector. */
 int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   return fuzz_render(data, size, fuzz_selector(data, size));
 }

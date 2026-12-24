@@ -6,23 +6,24 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define CHECK(x)                                              \
-  do {                                                        \
-    if (!(x)) {                                               \
-      fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #x); \
-      abort();                                                \
-    }                                                         \
-  } while (0)
+/* A failed CHECK aborts, so sanitizers and debuggers stop at the failure. */
+#define SNR_TEST_ON_FAILURE abort()
+#include "snr_test.h"
 
 /* These hooks exist only in the static SNR_TESTING library, like the output
  * allocation hook. Run this test under leaks --atExit as well as ASan: ARC
  * without -fobjc-arc-exceptions must release objects and drain both pools. */
 #ifdef SNR_TESTING
+/* Test hook: number of Objective-C operations to allow before throwing. */
 extern size_t snr_test_text_exception_after;
+/* Test hook: throw while selecting text instead of while loading. */
 extern bool snr_test_text_exception_in_selection;
+/* Test hook: throw from the allocation path to mimic an out-of-memory error. */
 extern bool snr_test_text_exception_is_malloc;
 #endif
 
+/* Injects exceptions into PDFKit text extraction, checks the status, error
+ * and untouched output, and checks the same bytes still work afterwards. */
 int main(int argc, char** argv) {
   CHECK(argc == 2);
   FILE* f = fopen(argv[1], "rb");
@@ -35,10 +36,12 @@ int main(int argc, char** argv) {
   fclose(f);
 
   sn_rect rect = {19, 16, 100, 18, false};
+
   for (unsigned selection = 0; selection < 2; selection++) {
     for (unsigned oom = 0; oom < 2; oom++) {
       snr_test_text_exception_in_selection = selection != 0;
       snr_test_text_exception_is_malloc = oom != 0;
+
       /* Throw before output allocation, then after partial output. Repetition
        * makes leaked document/text/selection objects visible to leaks. */
       for (size_t after = 0; after <= 5; after += 5) {
@@ -54,6 +57,7 @@ int main(int argc, char** argv) {
           CHECK(out.bytes == &sentinel && out.size == 77);
           CHECK(snr_test_text_exception_after == SIZE_MAX);
         }
+
         /* The same borrowed bytes remain usable after every failure mode. */
         snr_buffer out = {0};
         CHECK(snr_pdf_page_text(pdf, size, 0, &rect, 1, nullptr, &out,
@@ -63,7 +67,8 @@ int main(int argc, char** argv) {
       }
     }
   }
+
   free(pdf);
   puts("PDFKit: 1024 injected exceptions and recovery passed");
-  return 0;
+  return snr_test_report("pdf_text_exceptions");
 }

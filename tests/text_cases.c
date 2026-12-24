@@ -8,7 +8,11 @@
 
 #include "recognition_order.h"
 
+/* Initialise an sn_string from a string literal, its length excluding the
+ * terminator. */
 #define S(x) {x, sizeof(x) - 1}
+/* Text samples for the scripts mode: scripts, emoji sequences, controls, bidi
+ * overrides, invalid UTF-8 and PDF operator lookalikes. */
 static const sn_string scripts[] = {
     S("Latin"),
     S("Clean\xC2\x80\xEF\xB7\x90\xED\xA0\x80"
@@ -46,6 +50,8 @@ static const sn_string scripts[] = {
     S("\xF0\x9F\x98\x80"),
     S("\xE2\x9D\xA4"),
 };
+/* Link targets for the uri mode: schemes that must be refused or normalised,
+ * and control characters in URLs. */
 static const sn_string uris[] = {
     S(" javascript:alert(1)"),
     S("\tjavascript:alert(1)"),
@@ -64,23 +70,31 @@ static const sn_string uris[] = {
     S("http://x/'y'\\z"),
 };
 
+/* Build one notebook for the case named by argv[1], export it to PDF at argv[2]
+ * and print the status; a third argument "off" disables recognition. */
 int main(int argc, char** argv) {
   if (argc < 3) return 2;
+
   const char* mode = argv[1];
   size_t nscript = sizeof scripts / sizeof *scripts;
   enum { WORD_CAPACITY = sizeof scripts / sizeof *scripts + 1 };
   static_assert(sizeof order_words / sizeof *order_words <= WORD_CAPACITY);
   sn_word* words = calloc(WORD_CAPACITY, sizeof *words);
+
   if (!words) return 1;
+
   size_t wc = 0;
   static char longword[65536];
+
   if (!strcmp(mode, "scripts")) {
     for (size_t i = 0; i < nscript; i++)
       words[wc++] =
           (sn_word){scripts[i], {5, 3 + (double)i * 5.4, 60, 4.5, false}};
+
   } else if (!strcmp(mode, "long") || !strcmp(mode, "long5000")) {
     for (size_t i = 0; i < sizeof longword; i++)
       longword[i] = (char)('a' + i % 26);
+
     words[wc++] = (sn_word){
         {longword, !strcmp(mode, "long5000") ? 5000 : sizeof longword},
         {5, 5, 100, 10, false}};
@@ -92,6 +106,7 @@ int main(int argc, char** argv) {
     words[wc++] = (sn_word){S("Word"), {1, 1, w, h, false}};
   } else if (!strcmp(mode, "longfirst")) {
     for (size_t i = 0; i < 600; i++) longword[i] = (char)('a' + i % 26);
+
     words[wc++] = (sn_word){{longword, 600}, {5, 5, 100, 10, false}};
     words[wc++] = (sn_word){S("Second"), {5, 30, 50, 10, false}};
     words[wc++] = (sn_word){S("Third"), {5, 50, 50, 10, false}};
@@ -110,11 +125,15 @@ int main(int argc, char** argv) {
   } else if (!strcmp(mode, "big")) {
     words[wc++] = (sn_word){S("\xF0\x9F\x98\x80 Big"), {0, 0, 118, 150, false}};
   }
+
   sn_element el = {.words = words, .word_count = wc};
+
   if (!strcmp(mode, "order") || !strcmp(mode, "order_single") ||
       !strcmp(mode, "order_clean")) {
     el = order_element;
+
     if (!strcmp(mode, "order_single")) el.word_count = 11;
+
     if (!strcmp(mode, "order_clean")) {
       memcpy(words, order_words, sizeof order_words);
       words[0].label = (sn_string)S("Alpha");
@@ -126,6 +145,7 @@ int main(int argc, char** argv) {
       el.words = words;
     }
   }
+
   if (!strncmp(mode, "line_", 5)) {
     const sn_word line_words[] = {
         {S("Alpha"), {8, 10, 15, 6, false}},  {S(" "), {.is_null = true}},
@@ -138,10 +158,12 @@ int main(int argc, char** argv) {
     memcpy(words, line_words, sizeof line_words);
     el.words = words;
     el.word_count = sizeof line_words / sizeof *line_words;
+
     if (!strncmp(mode, "line_tall", 9)) {
       words[0].label = (sn_string)S("Hello");
       words[2].label = (sn_string)S("world");
       el.word_count = 3;
+
       if (strcmp(mode, "line_tall_base")) {
         bool same_line = !strcmp(mode, "line_tall_same");
         words[3] = (sn_word){same_line ? (sn_string)S(" ") : (sn_string)S("\n"),
@@ -151,6 +173,7 @@ int main(int argc, char** argv) {
             {same_line ? 48 : 8, 0, 15, same_line ? 200 : 150, false}};
         el.word_count = 5;
       }
+
     } else if (!strncmp(mode, "line_dot", 8)) {
       double h = !strcmp(mode, "line_dot03")   ? 0.3
                  : !strcmp(mode, "line_dot06") ? 0.6
@@ -170,6 +193,7 @@ int main(int argc, char** argv) {
       enum { SLIVER_WORDS = 10 };
       static_assert(SLIVER_WORDS * 2 <= WORD_CAPACITY);
       el.word_count = 0;
+
       for (size_t i = 0; i < SLIVER_WORDS; i++) {
         words[el.word_count++] = (sn_word){
             i < 8    ? (sn_string)S(".")
@@ -178,10 +202,13 @@ int main(int argc, char** argv) {
             {8 + (double)i * 8, i < 8 ? 12.9 : 10, 7, i < 8 ? 0.2 : 6, false}};
         words[el.word_count++] = (sn_word){S(" "), {.is_null = true}};
       }
+
     } else if (!strcmp(mode, "line_edge")) {
       double bottom = 1872 * 25.4 / 300;
+
       for (size_t i = 0; i < el.word_count; i++)
         if (!words[i].box.is_null) words[i].box.y += bottom - 24;
+
       words[8].box.y = bottom - 0.0001;
     } else if (!strcmp(mode, "line_same_x")) {
       for (size_t i = 0; i < 5; i += 2) {
@@ -191,6 +218,7 @@ int main(int argc, char** argv) {
       }
     }
   }
+
   sn_recognition rec = {.elements = &el, .element_count = 1};
   sn_link links[64];
   size_t lc = 0;
@@ -199,6 +227,7 @@ int main(int argc, char** argv) {
                       {.number = 2, .size = {1872, 1404}},
                       {.number = 3, .size = {1000, 700}}};
   size_t pc = 1;
+
   if (!strcmp(mode, "uri")) {
     for (size_t i = 0; i < sizeof uris / sizeof *uris; i++)
       links[lc++] =
@@ -206,6 +235,7 @@ int main(int argc, char** argv) {
                     .kind = 4,
                     .url = uris[i],
                     .rect = {20, 20 + (double)i * 60, 200, 40, false}};
+
     static char huge[200000];
     memcpy(huge, "http://", 7);
     memset(huge + 7, 'a', sizeof huge - 7);
@@ -215,17 +245,20 @@ int main(int argc, char** argv) {
                             .rect = {20, 1500, 200, 40, false}};
   } else if (!strcmp(mode, "links3")) {
     pc = 3;
+
     for (int p = 1; p <= 3; p++)
       links[lc++] = (sn_link){.page_number = p,
                               .kind = 0,
                               .has_target_page_number = true,
                               .target_page_number = p == 3 ? 1 : p + 1,
                               .rect = {20, 30, 100, 40, false}};
+
     links[lc++] = (sn_link){.page_number = 3,
                             .kind = 4,
                             .url = S("https://example.com/"),
                             .rect = {900, 600, 200, 200, false}};
   }
+
   sn_notebook n = {.equipment = SN_EQUIPMENT_NOMAD,
                    .pages = pages,
                    .page_count = pc,
@@ -233,19 +266,24 @@ int main(int argc, char** argv) {
                    .link_count = lc};
   snr_options o = snr_options_default();
   o.scale = 0.25;
+
   if (argc > 3 && !strcmp(argv[3], "off")) o.recognition = false;
+
   snr_buffer pdf = {0};
   snr_error e = {0};
   snr_status s = snr_document_pdf(&n, 0, SIZE_MAX, &o, &pdf, &e);
   printf("%s: %s %s size=%zu\n", mode, snr_status_string(s), s ? e.message : "",
          pdf.size);
+
   if (!s) {
     FILE* f = fopen(argv[2], "wb");
+
     if (f) {
       fwrite(pdf.bytes, 1, pdf.size, f);
       fclose(f);
     }
   }
+
   snr_buffer_free(&pdf);
   free(words);
   return s ? 1 : 0;

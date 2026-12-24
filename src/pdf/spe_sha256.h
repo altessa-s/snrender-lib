@@ -17,17 +17,25 @@
 #define SPE_SHA256_ARM 1
 #endif
 
+/* A finished 32-byte SHA-256 digest. */
 typedef struct {
+  /* The digest bytes, big-endian as FIPS 180-4 prints them. */
   uint8_t bytes[32];
 } spe_sha256_digest;
 
+/* Incremental SHA-256 state. */
 typedef struct {
+  /* The eight chaining words. */
   uint32_t state[8];
-  uint64_t length; /* bytes taken */
+  /* Bytes taken so far. */
+  uint64_t length;
+  /* The partial block waiting for more input. */
   uint8_t block[64];
-  size_t used; /* bytes waiting in block */
+  /* Bytes waiting in block. */
+  size_t used;
 } spe_sha256;
 
+/* The 64 SHA-256 round constants. */
 static const uint32_t spe_sha256_k[64] = {
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1,
     0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3,
@@ -41,6 +49,7 @@ static const uint32_t spe_sha256_k[64] = {
     0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
     0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2};
 
+/* Starts a new hash: loads the initial chaining values and clears counters. */
 static inline void spe_sha256_init(spe_sha256* h) {
   static const uint32_t initial[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372,
                                       0xa54ff53a, 0x510e527f, 0x9b05688c,
@@ -50,6 +59,7 @@ static inline void spe_sha256_init(spe_sha256* h) {
   h->used = 0;
 }
 
+/* Rotates x right by n bits (0 < n < 32). */
 static inline uint32_t spe_sha256_rotate(uint32_t x, unsigned n) {
   return (x >> n) | (x << (32 - n));
 }
@@ -59,31 +69,41 @@ static inline void spe_sha256_blocks(uint32_t state[8], const uint8_t* p,
                                      size_t count) {
 #ifdef SPE_SHA256_ARM
   uint32x4_t abcd = vld1q_u32(state), efgh = vld1q_u32(state + 4);
+
   for (; count; count--, p += 64) {
     uint32x4_t m[4];
+
     for (unsigned i = 0; i < 4; i++)
       m[i] = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(p + 16 * i)));
+
     uint32x4_t a0 = abcd, e0 = efgh;
+
     for (unsigned i = 0; i < 16; i++) {
       uint32x4_t w = vaddq_u32(m[i % 4], vld1q_u32(spe_sha256_k + 4 * i));
+
       if (i < 12)
         m[i % 4] = vsha256su1q_u32(vsha256su0q_u32(m[i % 4], m[(i + 1) % 4]),
                                    m[(i + 2) % 4], m[(i + 3) % 4]);
+
       uint32x4_t before = abcd;
       abcd = vsha256hq_u32(abcd, efgh, w);
       efgh = vsha256h2q_u32(efgh, before, w);
     }
+
     abcd = vaddq_u32(abcd, a0);
     efgh = vaddq_u32(efgh, e0);
   }
+
   vst1q_u32(state, abcd);
   vst1q_u32(state + 4, efgh);
 #else
   for (; count; count--, p += 64) {
     uint32_t w[64];
+
     for (unsigned i = 0; i < 16; i++)
       w[i] = (uint32_t)p[4 * i] << 24 | (uint32_t)p[4 * i + 1] << 16 |
              (uint32_t)p[4 * i + 2] << 8 | (uint32_t)p[4 * i + 3];
+
     for (unsigned i = 16; i < 64; i++) {
       uint32_t s0 = spe_sha256_rotate(w[i - 15], 7) ^
                     spe_sha256_rotate(w[i - 15], 18) ^ (w[i - 15] >> 3);
@@ -91,8 +111,10 @@ static inline void spe_sha256_blocks(uint32_t state[8], const uint8_t* p,
                     spe_sha256_rotate(w[i - 2], 19) ^ (w[i - 2] >> 10);
       w[i] = w[i - 16] + s0 + w[i - 7] + s1;
     }
+
     uint32_t a = state[0], b = state[1], c = state[2], d = state[3],
              e = state[4], f = state[5], g = state[6], k = state[7];
+
     for (unsigned i = 0; i < 64; i++) {
       uint32_t t1 = k +
                     (spe_sha256_rotate(e, 6) ^ spe_sha256_rotate(e, 11) ^
@@ -110,6 +132,7 @@ static inline void spe_sha256_blocks(uint32_t state[8], const uint8_t* p,
       b = a;
       a = t1 + t2;
     }
+
     state[0] += a;
     state[1] += b;
     state[2] += c;
@@ -126,22 +149,29 @@ static inline void spe_sha256_blocks(uint32_t state[8], const uint8_t* p,
 static inline void spe_sha256_update(spe_sha256* h, const void* bytes,
                                      size_t n) {
   if (!n) return;
+
   const uint8_t* p = bytes;
   h->length += n;
+
   if (h->used) {
     size_t room = 64 - h->used, part = n < room ? n : room;
     memcpy(h->block + h->used, p, part);
     h->used += part;
     p += part;
     n -= part;
+
     if (h->used < 64) return;
+
     spe_sha256_blocks(h->state, h->block, 1);
     h->used = 0;
   }
+
   spe_sha256_blocks(h->state, p, n / 64);
   p += n / 64 * 64;
   n %= 64;
+
   if (n) memcpy(h->block, p, n);
+
   h->used = n;
 }
 
@@ -151,14 +181,20 @@ static inline spe_sha256_digest spe_sha256_final(spe_sha256* h) {
   uint8_t pad = 0x80;
   spe_sha256_update(h, &pad, 1);
   pad = 0;
+
   while (h->used != 56) spe_sha256_update(h, &pad, 1);
+
   uint8_t tail[8];
+
   for (unsigned i = 0; i < 8; i++) tail[i] = (uint8_t)(bits >> (56 - 8 * i));
+
   spe_sha256_update(h, tail, sizeof tail);
   spe_sha256_digest d;
+
   for (unsigned i = 0; i < 8; i++)
     for (unsigned k = 0; k < 4; k++)
       d.bytes[4 * i + k] = (uint8_t)(h->state[i] >> (24 - 8 * k));
+
   return d;
 }
 
