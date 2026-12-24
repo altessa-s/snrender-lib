@@ -9,7 +9,7 @@
 #include "export.h"
 #define SNRENDER_VERSION_MAJOR 1
 #define SNRENDER_VERSION_MINOR 0
-#define SNRENDER_VERSION_PATCH 2
+#define SNRENDER_VERSION_PATCH 3
 #ifdef __cplusplus
 extern "C" {
 #endif
